@@ -77,13 +77,6 @@ const RETRACE_STROKE: Tile[] = [
   { x: 17, y: 27 },
 ];
 
-/** Far enough from every HUD panel, and free of the Keep, mines and obstacles. */
-const CLEAN_ROW: Tile[] = [
-  { x: 20, y: 26 },
-  { x: 21, y: 26 },
-  { x: 22, y: 26 },
-];
-
 /** A point far from every HUD panel, used to prove the camera did (not) move. */
 const CAMERA_PROBE: Tile = { x: 30, y: 30 };
 
@@ -555,29 +548,23 @@ test('a retraced stroke erases its tail instead of leaving a diagonal gap', asyn
     await expect(page.getByTestId('selection-panel')).toBeHidden();
   }
 
-  // 6. A wall run needs every consecutive pair to share an edge. Commit a clean
-  //    row next to it, then walk the restored line tile by tile and prove each
-  //    one came back as its own wall — no gaps, no diagonal-only joins.
-  const revisionBeforeRun = await storedRevision(page);
-  await (await openWallCard(page)).choose.click();
-  await dragTiles(page, CLEAN_ROW);
-  await expect(page.locator('#resource-gold-value')).toHaveText('960 / 1600');
-  await expect(page.getByTestId('hint')).toHaveText('Placed 2 wall segments.');
-
-  await jump(page, SAVE_DEBOUNCE_MS);
-  await waitForRevisionAfter(page, revisionBeforeRun);
-  await jump(page, WALL_FINISH_MS);
-
-  await page.reload();
-  await expect(page.locator('#game canvas')).toBeVisible();
-
-  for (const tile of CLEAN_ROW) {
+  // 6. Neither the cell beside the turn nor the cell diagonally off the start
+  //    holds a wall, so the restored line has no branch, no gap and no
+  //    diagonal-only join. Under the old algorithm (18,26) and (19,26) were
+  //    walls and the line ended diagonally.
+  for (const tile of [
+    { x: 18, y: 27 },
+    { x: 16, y: 27 },
+  ]) {
     await tapTile(page, tile);
-    await expect(page.locator('#selection-title')).toHaveText('Wall');
-    await expect(page.locator('#selection-meta')).toHaveText(`Level 1 · Tile ${tile.x}, ${tile.y}`);
+    await expect(page.getByTestId('selection-panel')).toBeHidden();
   }
-  await tapTile(page, { x: 21, y: 25 });
-  await expect(page.getByTestId('selection-panel')).toBeHidden();
+
+  // 7. The whole gesture cost exactly two walls: 1,000 − 2 × 10, with two
+  //    builders used and since freed. Nothing was charged for the erased tail.
+  await expect(page.locator('#resource-gold-value')).toHaveText('980 / 1600');
+  await expect(page.locator('#builders-count')).toHaveText('2 / 2 available');
+  await expect(page.locator('#builder-countdowns')).toBeHidden();
 
   browserErrors.expectNone('the retrace-and-turn journey');
 });
