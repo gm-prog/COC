@@ -43,6 +43,7 @@ import {
 import {
   extendWallPath,
   planWallStroke,
+  wallPathsEqual,
   wallStrokeFeedback,
 } from '../villageWallPlacement';
 import { listBuildingShopItems } from '../villageShop';
@@ -1192,9 +1193,10 @@ export class BootScene extends Phaser.Scene {
    *
    * The pointer is sampled, not streamed: `extendWallPath` interpolates every
    * cell between the last sample and this one, so a fast drag cannot leave
-   * holes, and it never repeats a cell the stroke already crossed. Nothing is
-   * executed here — the preview re-plans against the command, and no save is
-   * written until the pointer is released.
+   * holes, and it erases the trail when the pointer retraces it, so the stroke
+   * never branches or jumps a corner. Nothing is executed here — the preview
+   * re-plans against the command, and no save is written until the pointer is
+   * released.
    */
   private extendWallStroke(pointer: Phaser.Input.Pointer): void {
     const stroke = this.wallStroke;
@@ -1207,7 +1209,9 @@ export class BootScene extends Phaser.Scene {
     if (!this.isInsideMap(tile)) return;
 
     const extended = extendWallPath(stroke.path, tile);
-    if (extended.length === stroke.path.length) return;
+    // Length is not enough: a retrace that turns again replaces the tail and
+    // keeps the count, and that gesture must still redraw.
+    if (wallPathsEqual(extended, stroke.path)) return;
 
     stroke.path = extended;
     this.redrawWallStroke();

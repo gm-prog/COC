@@ -57,6 +57,33 @@ const SECOND_STROKE: Tile[] = [
   { x: 19, y: 26 },
 ];
 
+/**
+ * Retrace-and-turn (loop erasure): (17,26) → (18,26) → (19,26) back to (18,26)
+ * and (17,26), then turn down to (17,27).
+ *
+ * The trail is the drag's current simple path, so the walk back erases
+ * (19,26) and (18,26) and the stroke commits only (17,26) → (17,27). The old
+ * duplicate-skipping algorithm kept the abandoned tail and committed
+ * (17,26), (18,26), (19,26), (17,27) — 20 Gold either way, but with a diagonal
+ * step between (19,26) and (17,27). Gold alone cannot tell those apart; the
+ * tiles can.
+ */
+const RETRACE_STROKE: Tile[] = [
+  { x: 17, y: 26 },
+  { x: 18, y: 26 },
+  { x: 19, y: 26 },
+  { x: 18, y: 26 },
+  { x: 17, y: 26 },
+  { x: 17, y: 27 },
+];
+
+/** Far enough from every HUD panel, and free of the Keep, mines and obstacles. */
+const CLEAN_ROW: Tile[] = [
+  { x: 20, y: 26 },
+  { x: 21, y: 26 },
+  { x: 22, y: 26 },
+];
+
 /** A point far from every HUD panel, used to prove the camera did (not) move. */
 const CAMERA_PROBE: Tile = { x: 30, y: 30 };
 
@@ -477,6 +504,82 @@ test('cancel, a blocked tile and a duplicate crossing all behave honestly', asyn
   await expect(page.locator('#selection-title')).toHaveText('Rock');
 
   browserErrors.expectNone('the cancel and partial-stroke journey');
+});
+
+test('a retraced stroke erases its tail instead of leaving a diagonal gap', async ({ page }) => {
+  const browserErrors = collectBrowserErrors(page);
+
+  await page.clock.install({ time: START_TIME });
+  await loadKeepTwoVillage(page);
+  const revisionAtLoad = await storedRevision(page);
+
+  // 1. Draw A → B → C, walk the pointer back to A, then turn to D.
+  await (await openWallCard(page)).choose.click();
+  await dragTiles(page, RETRACE_STROKE);
+
+  // 2. Only the two tiles of the loop-erased trail were committed. The tail the
+  //    pointer walked back over is gone, so it was never charged for.
+  await expect(page.locator('#resource-gold-value')).toHaveText('980 / 1600');
+  await expect(page.locator('#builders-count')).toHaveText('0 / 2 available');
+  await expect(page.getByTestId('hint')).toHaveText('Placed 2 wall segments.');
+  await expect(page.locator('#placement-banner')).toBeVisible();
+
+  // 3. Save the stroke and let its five seconds elapse in restoration.
+  await jump(page, SAVE_DEBOUNCE_MS);
+  await waitForRevisionAfter(page, revisionAtLoad);
+  await jump(page, WALL_FINISH_MS);
+
+  await page.reload();
+  await expect(page.locator('#game canvas')).toBeVisible();
+  await expect(page.locator('#resource-gold-value')).toHaveText('980 / 1600');
+  await expect(page.locator('#builders-count')).toHaveText('2 / 2 available');
+
+  // 4. The retained tiles are the start and the turn, one beside the other.
+  for (const tile of [
+    { x: 17, y: 26 },
+    { x: 17, y: 27 },
+  ]) {
+    await tapTile(page, tile);
+    await expect(page.locator('#selection-title')).toHaveText('Wall');
+    await expect(page.locator('#selection-meta')).toHaveText(`Level 1 · Tile ${tile.x}, ${tile.y}`);
+  }
+  await page.keyboard.press('Escape');
+
+  // 5. The erased tail is empty village, not wall: B and C hold nothing. Under
+  //    the old algorithm both were walls, so this is the regression itself.
+  for (const tile of [
+    { x: 18, y: 26 },
+    { x: 19, y: 26 },
+  ]) {
+    await tapTile(page, tile);
+    await expect(page.getByTestId('selection-panel')).toBeHidden();
+  }
+
+  // 6. A wall run needs every consecutive pair to share an edge. Commit a clean
+  //    row next to it, then walk the restored line tile by tile and prove each
+  //    one came back as its own wall — no gaps, no diagonal-only joins.
+  const revisionBeforeRun = await storedRevision(page);
+  await (await openWallCard(page)).choose.click();
+  await dragTiles(page, CLEAN_ROW);
+  await expect(page.locator('#resource-gold-value')).toHaveText('960 / 1600');
+  await expect(page.getByTestId('hint')).toHaveText('Placed 2 wall segments.');
+
+  await jump(page, SAVE_DEBOUNCE_MS);
+  await waitForRevisionAfter(page, revisionBeforeRun);
+  await jump(page, WALL_FINISH_MS);
+
+  await page.reload();
+  await expect(page.locator('#game canvas')).toBeVisible();
+
+  for (const tile of CLEAN_ROW) {
+    await tapTile(page, tile);
+    await expect(page.locator('#selection-title')).toHaveText('Wall');
+    await expect(page.locator('#selection-meta')).toHaveText(`Level 1 · Tile ${tile.x}, ${tile.y}`);
+  }
+  await tapTile(page, { x: 21, y: 25 });
+  await expect(page.getByTestId('selection-panel')).toBeHidden();
+
+  browserErrors.expectNone('the retrace-and-turn journey');
 });
 
 test('camera pan still works outside wall placement', async ({ page }) => {

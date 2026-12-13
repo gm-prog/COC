@@ -109,6 +109,12 @@ describe('browser test geometry: tile centres on the canvas', () => {
       { x: 17, y: 26 },
       { x: 18, y: 26 },
       { x: 19, y: 26 },
+      // The retrace-and-turn gesture turns down a row and continues east.
+      { x: 17, y: 27 },
+      { x: 20, y: 26 },
+      { x: 21, y: 26 },
+      { x: 22, y: 26 },
+      { x: 21, y: 25 },
       { x: 30, y: 30 },
     ];
 

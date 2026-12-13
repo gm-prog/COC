@@ -57,47 +57,89 @@ export type WallStrokePlan =
 const keyOf = (tile: WallTile): string => `${tile.x},${tile.y}`;
 
 /**
- * Appends `target` to a stroke, interpolating every tile a pointer jumped over.
+ * Appends `target` to a stroke, interpolating every tile a pointer jumped over
+ * and erasing any loop the pointer retraces.
  *
- * Sampling rules, all deterministic:
+ * The trail is the drag's current **simple path**, not a log of every tile the
+ * pointer has touched. Rules, all deterministic:
  *
  * - the trail is built from **unit steps**, so consecutive tiles are always
  *   orthogonal neighbours in the square logic grid;
  * - a diagonal delta therefore inserts connecting cells, stepping along **x
  *   first, then y** (documented tie-break, unit-tested);
- * - a tile already in the trail is never appended again, so dwelling on or
- *   re-crossing a cell can neither place it twice nor charge for it twice;
+ * - when a step lands on a tile the trail already holds, the trail is truncated
+ *   after that tile and the drag continues from it. Retracing is an eraser, not
+ *   a branch: `A → B → C → B → D` is `A → B → D`. Keeping the retraced `C` and
+ *   appending `D` would leave `C` and `D` diagonally adjacent — a trail no
+ *   pointer travelled, and a wall line with a hole in it;
+ * - every tile therefore appears at most once, so re-crossing a cell can
+ *   neither place it twice nor charge for it twice;
  * - the result is a new array; the input trail is not modified.
+ *
+ * Connectivity holds at every step, not just at the end: each step either
+ * appends a tile one edge away from the current endpoint, or moves the endpoint
+ * back to that adjacent tile and drops the tail behind it. The lookup of "where
+ * this tile sits" is kept in sync with those truncations, so erasing the tail
+ * also forgets it.
  */
 export function extendWallPath(path: readonly WallTile[], target: WallTile): WallTile[] {
   const next = path.map((tile) => ({ x: tile.x, y: tile.y }));
-  const seen = new Set(next.map(keyOf));
+  /** Where each tile sits in `next`; the tail is removed from it on truncation. */
+  const indexByKey = new Map<string, number>();
+  next.forEach((tile, index) => indexByKey.set(keyOf(tile), index));
 
-  const last = next.at(-1);
-  if (last === undefined) {
-    if (!seen.has(keyOf(target))) next.push({ x: target.x, y: target.y });
+  /** One interpolated unit step, erasing the loop it closes if it closes one. */
+  const step = (x: number, y: number): void => {
+    const key = `${x},${y}`;
+    const existing = indexByKey.get(key);
+
+    if (existing === undefined) {
+      indexByKey.set(key, next.length);
+      next.push({ x, y });
+      return;
+    }
+
+    // The pointer is back on a tile the trail already holds, so everything
+    // drawn after it has just been retraced and is no longer part of the path.
+    // Removing the tail's keys with the tail is what keeps this lookup correct
+    // for the rest of the gesture.
+    for (let index = next.length - 1; index > existing; index -= 1) {
+      indexByKey.delete(keyOf(next[index]!));
+    }
+    next.length = existing + 1;
+  };
+
+  const start = next.at(-1);
+  if (start === undefined) {
+    step(target.x, target.y);
     return next;
   }
 
-  const push = (x: number, y: number): void => {
-    const key = `${x},${y}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    next.push({ x, y });
-  };
-
-  let x = last.x;
-  let y = last.y;
+  let x = start.x;
+  let y = start.y;
   while (x !== target.x) {
     x += Math.sign(target.x - x);
-    push(x, y);
+    step(x, y);
   }
   while (y !== target.y) {
     y += Math.sign(target.y - y);
-    push(x, y);
+    step(x, y);
   }
 
   return next;
+}
+
+/**
+ * True when two trails hold the same tiles in the same order.
+ *
+ * A retrace shortens a trail, but a retrace that turns again can leave it
+ * exactly as long as it was — `A → B → C` extended to `D` past `B` is
+ * `A → B → D`, still three tiles. Comparing lengths alone therefore cannot tell
+ * "nothing changed" from "the tail was replaced", and the scene has to ask.
+ */
+export function wallPathsEqual(a: readonly WallTile[], b: readonly WallTile[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((tile, index) => tile.x === b[index]!.x && tile.y === b[index]!.y);
 }
 
 /**

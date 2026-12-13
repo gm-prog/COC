@@ -720,10 +720,11 @@ reasoning as D38, one level up.
 
 **Why the path needs its own rules.** Sampled pointer positions are not a line. A fast drag can jump
 several tiles, so `extendWallPath` fills every cell between two samples; the same tile can be
-crossed twice, so repeats are dropped (one charge, one wall); and consecutive cells must share an
-edge, so a diagonal delta inserts the connector cell chosen by a fixed tie-break (the horizontal
-step first). All three are deterministic, which is what lets the unit tests assert that equivalent
-gestures produce the same path. A diagonal drag therefore lays a staircase rather than a hole.
+crossed twice, so retracing erases the tail behind the tile the pointer returned to (D40); and
+consecutive cells must share an edge, so a diagonal delta inserts the connector cell chosen by a
+fixed tie-break (the horizontal step first). All three are deterministic, which is what lets the
+unit tests assert that equivalent gestures produce the same path. A diagonal drag therefore lays a
+staircase rather than a hole.
 
 **Wall mode owns the primary pointer, and Cancel is the way back to panning.** In wall mode a
 one-pointer primary drag grows the stroke and never pans; wheel and pinch still zoom, and every
@@ -749,3 +750,39 @@ required" reason, and scenario A proves a drag cannot sneak one in. The Keep 2 j
 schema-v2 record and lets the app restore it through the ordinary boot path; the record is checked
 by the same envelope and state validators in a unit test. It is a test fixture, not proof that a
 player can reach Keep 2 — Gate C item 18 stays open.
+
+## D40 · 2026-10-22 · Retracing a wall stroke erases it; it does not fork the trail
+
+**The bug this fixes.** `extendWallPath` used to keep a `seen` set of every tile the gesture had ever
+touched and skip a tile that was already in it. Skipping the tile is not the same as returning to
+it: after `A → B → C → B → D` the endpoint was still `C`, so `D` was appended beside `C`. The result
+was `A → B → C → D` — a trail in which the last pair is **diagonally** adjacent. Nothing about that
+path was travelled by the pointer, and as a wall line it has a corner knocked out. The unit test
+that covered crossing ("includes a tile once, however often the pointer crosses") had been written
+against that expectation, so it locked the defect in instead of catching it.
+
+**The rule now.** A stroke is the drag's current **simple path**, not a log of tiles visited. When an
+interpolated unit step lands on a tile the trail already holds, the trail is truncated after that
+tile and the drag continues from it: `A → B → C → B → D` is `A → B → D`. Connectivity holds at every
+step, not only at the end — each step either appends a tile one edge from the current endpoint, or
+moves the endpoint back to an adjacent tile and drops the tail. The position lookup is maintained
+alongside the array, so truncating also forgets the erased keys; a single interpolated jump that
+closes several loops in a row stays correct for the same reason.
+
+**Why not just re-anchor the endpoint, or filter afterwards?** Both leave the array holding tiles the
+pointer abandoned. Filtering also cannot restore the order the pointer actually drew: `A → B → D` is
+reachable only by dropping `C` _when_ the pointer returned to `B`, which is information a filter over
+the final array no longer has. Erasing at the moment of return is the only version that keeps the
+invariant true throughout the gesture, including mid-drag previews.
+
+**The preview has to redraw on a same-length change.** A retrace shortens a trail, but a retrace that
+turns again can leave it exactly as long as it was (`A → B → C` extended past `B` becomes
+`A → B → D`). The scene used to skip the redraw when the returned array had the same length, which
+would have silently dropped exactly this gesture from the preview. It now compares the tiles —
+`wallPathsEqual` — and the comparison is unit-tested against equal, different-length, and
+same-length-different-order paths.
+
+**What did not change.** The plan, the command, the cost, the builder rule and the save path are
+untouched: a stroke is still N ordinary `PlaceBuilding` commands through `planWallStroke`, and a
+tile that is erased is never planned, so it is never charged for and never counted against the Keep's
+wall limit.
