@@ -6,6 +6,7 @@ import {
 import type { BuildingShopItem } from './villageShop';
 import type { BuildingLevel, ResourceAmount, ResourceId } from '@coc/sim-core';
 import type { BuildingUpgradeSnapshot } from './villageUpgrade';
+import type { UpgradeCancelSnapshot } from './villageUpgradeControls';
 import type { SaveProblemCode } from './persistence/villageSave';
 import type { SaveStatus } from './persistence/autosave';
 import { formatResourceAmount } from './villageObstacleRemoval';
@@ -85,6 +86,12 @@ export function saveIndicatorForProblem(problem: SaveProblemCode): SaveIndicator
  */
 export class Hud {
   private readonly root: HTMLElement;
+  /** The modal confirmation for cancelling an upgrade, if the DOM has one. */
+  private readonly cancelUpgradeDialog: HTMLDialogElement | null;
+  private cancelDismissButton: HTMLButtonElement | null = null;
+  private cancelConfirmButton: HTMLButtonElement | null = null;
+  /** Building the open confirmation belongs to; `null` when it is closed. */
+  private pendingCancelId: number | null = null;
   /**
    * Banner copy for the standing instruction of the open mode.
    *
@@ -100,6 +107,9 @@ export class Hud {
   private onStartUpgrade: ((buildingId: number) => void) | null = null;
   private onMoveBuilding: ((buildingId: number) => void) | null = null;
   private onRemoveObstacle: ((obstacleId: number) => void) | null = null;
+  private onSpeedUp: ((buildingId: number) => void) | null = null;
+  private onOpenCancelUpgrade: ((buildingId: number) => void) | null = null;
+  private onCancelUpgrade: ((buildingId: number) => void) | null = null;
 
   private readonly handleHudClick = (event: MouseEvent): void => {
     if (!(event.target instanceof Element)) return;
@@ -129,6 +139,21 @@ export class Hud {
       if (Number.isInteger(buildingId) && buildingId > 0) {
         this.onStartUpgrade?.(buildingId);
       }
+    } else if (action === 'speed-up') {
+      // A refused Speed Up is *not* retried by the HUD. The scene runs the
+      // command and reports what the simulation said; the button merely names
+      // the building whose upgrade the player wants to finish.
+      const buildingId = Number(actionElement.dataset.buildingId);
+      if (Number.isInteger(buildingId) && buildingId > 0) {
+        this.onSpeedUp?.(buildingId);
+      }
+    } else if (action === 'open-cancel-upgrade') {
+      // Opening the confirmation is not cancelling. Only the dialog's own
+      // confirm button reaches `onCancelUpgrade`.
+      const buildingId = Number(actionElement.dataset.buildingId);
+      if (Number.isInteger(buildingId) && buildingId > 0) {
+        this.onOpenCancelUpgrade?.(buildingId);
+      }
     } else if (action === 'move-building') {
       const buildingId = Number(actionElement.dataset.buildingId);
       if (Number.isInteger(buildingId) && buildingId > 0) {
@@ -145,11 +170,16 @@ export class Hud {
 
   constructor(root: HTMLElement) {
     this.root = root;
+    this.cancelUpgradeDialog = this.el('cancel-upgrade-dialog') as HTMLDialogElement | null;
     this.root.addEventListener('click', this.handleHudClick);
   }
 
   dispose(): void {
     this.root.removeEventListener('click', this.handleHudClick);
+    this.cancelDismissButton?.removeEventListener('click', this.handleCancelDismiss);
+    this.cancelConfirmButton?.removeEventListener('click', this.handleCancelConfirm);
+    this.cancelUpgradeDialog?.removeEventListener('close', this.handleCancelClosed);
+    this.closeCancelUpgradeDialog();
   }
 
   setShopHandlers(handlers: {
@@ -163,6 +193,9 @@ export class Hud {
     onStartUpgrade: (buildingId: number) => void;
     onMoveBuilding: (buildingId: number) => void;
     onRemoveObstacle: (obstacleId: number) => void;
+    onSpeedUp: (buildingId: number) => void;
+    onOpenCancelUpgrade: (buildingId: number) => void;
+    onCancelUpgrade: (buildingId: number) => void;
   }): void {
     this.onSelectBuilding = handlers.onSelectBuilding;
     this.onCancelPlacement = handlers.onCancelPlacement;
@@ -170,7 +203,50 @@ export class Hud {
     this.onStartUpgrade = handlers.onStartUpgrade;
     this.onMoveBuilding = handlers.onMoveBuilding;
     this.onRemoveObstacle = handlers.onRemoveObstacle;
+    this.onSpeedUp = handlers.onSpeedUp;
+    this.onOpenCancelUpgrade = handlers.onOpenCancelUpgrade;
+    this.onCancelUpgrade = handlers.onCancelUpgrade;
+    this.bindCancelUpgradeDialog();
   }
+
+  /**
+   * Wires the Cancel Upgrade confirmation once.
+   *
+   * Both buttons are ordinary buttons inside a real `<dialog>`: dismissing is
+   * the element's own `close()` and changes nothing, and only the confirm
+   * button hands an id to the scene. The dialog carries the id it was opened
+   * for, so a queued click can never cancel a different building than the one
+   * whose consequences are on screen.
+   */
+  private bindCancelUpgradeDialog(): void {
+    this.cancelDismissButton = this.el('cancel-upgrade-dismiss') as HTMLButtonElement | null;
+    this.cancelConfirmButton = this.el('cancel-upgrade-confirm') as HTMLButtonElement | null;
+
+    this.cancelDismissButton?.addEventListener('click', this.handleCancelDismiss);
+    this.cancelConfirmButton?.addEventListener('click', this.handleCancelConfirm);
+    this.cancelUpgradeDialog?.addEventListener('close', this.handleCancelClosed);
+  }
+
+  private readonly handleCancelDismiss = (): void => {
+    this.retireCancelUpgradeDialog();
+  };
+
+  private readonly handleCancelConfirm = (): void => {
+    const buildingId = Number(this.cancelConfirmButton?.dataset.buildingId);
+    // Retire the dialog before the scene runs the command: the panel behind it
+    // is about to be rebuilt, and a dialog left open over a completed upgrade
+    // would describe work that no longer exists.
+    this.retireCancelUpgradeDialog();
+    if (Number.isInteger(buildingId) && buildingId > 0) {
+      this.onCancelUpgrade?.(buildingId);
+    }
+  };
+
+  /** Escape, the backdrop, or `close()` all arrive here; all mean "do nothing". */
+  private readonly handleCancelClosed = (): void => {
+    this.pendingCancelId = null;
+    delete this.cancelConfirmButton?.dataset.buildingId;
+  };
 
   isShopOpen(): boolean {
     const panel = this.el('shop-panel');
@@ -525,6 +601,11 @@ export class Hud {
 
     if (!details) {
       panel.hidden = true;
+      // The upgrade panel lives inside this one, so hiding the panel must also
+      // retire its controls: a hidden button that still carries an id is a
+      // target a stray click could dispatch.
+      this.clearUpgradeActions();
+      this.closeCancelUpgradeDialog();
       return;
     }
 
@@ -576,6 +657,7 @@ export class Hud {
     this.setUpgradePanel(
       details.kind === 'building' ? details.upgrade : undefined,
       details.entityId,
+      t(`${details.kind}.${details.id}` as TranslationKey),
     );
   }
 
@@ -661,7 +743,11 @@ export class Hud {
     }
   }
 
-  private setUpgradePanel(snapshot: BuildingUpgradeSnapshot | undefined, buildingId?: number): void {
+  private setUpgradePanel(
+    snapshot: BuildingUpgradeSnapshot | undefined,
+    buildingId?: number,
+    buildingName?: string,
+  ): void {
     const panel = this.el('selection-upgrade');
     const title = this.el('selection-upgrade-title');
     const cost = this.el('selection-upgrade-cost');
@@ -670,15 +756,30 @@ export class Hud {
     const button = this.el('selection-upgrade-button') as HTMLButtonElement | null;
     if (!panel || !title || !cost || !stats || !status || !button) return;
 
+    // A confirmation may only stand over work that is still running on the very
+    // building it names. It is retired when the selection moves elsewhere *and*
+    // when the work ends by itself — a dialog left open over a finished upgrade
+    // would offer to cancel something that no longer exists.
+    //
+    // This is checked *before* the controls are reset: `clearUpgradeActions`
+    // un-targets the Cancel button, and the panel that the open dialog covers
+    // must still show a live target underneath it.
+    const upgrading = snapshot?.kind === 'in_progress';
+    if (this.pendingCancelId !== null && !(upgrading && this.pendingCancelId === buildingId)) {
+      this.closeCancelUpgradeDialog();
+    }
+
+    // Then retire every action before deciding which one applies, so the ids
+    // are re-attached only for the branch that shows a control.
+    this.clearUpgradeActions();
+
     if (!snapshot || snapshot.kind === 'missing') {
       panel.hidden = true;
+      this.closeCancelUpgradeDialog();
       return;
     }
 
     panel.hidden = false;
-    button.hidden = true;
-    button.disabled = true;
-    delete button.dataset.buildingId;
     cost.textContent = '';
     stats.textContent = '';
 
@@ -695,6 +796,8 @@ export class Hud {
       });
       stats.textContent = snapshot.target ? this.formatUpgradeStats(snapshot.target) : '';
       status.textContent = t('upgrade.working');
+      this.setSpeedUpAction(snapshot.speedUp, buildingId, buildingName);
+      this.setCancelUpgradeAction(buildingId, buildingName);
       return;
     }
 
@@ -723,6 +826,175 @@ export class Hud {
       );
     }
     button.textContent = t('upgrade.start');
+  }
+
+  /**
+   * Hides every in-flight upgrade control and forgets its target.
+   *
+   * Called for *every* state the panel can be in before the applicable branch
+   * re-shows one, so no button can outlive the work it names. Clearing the id
+   * is the part that matters: `hidden` is presentation, the dataset is what a
+   * click would dispatch.
+   */
+  private clearUpgradeActions(): void {
+    for (const id of [
+      'selection-upgrade-button',
+      'selection-speed-up',
+      'selection-cancel-upgrade',
+    ]) {
+      const control = this.el(id) as HTMLButtonElement | null;
+      if (!control) continue;
+      control.hidden = true;
+      control.disabled = true;
+      delete control.dataset.buildingId;
+    }
+    const speedUpNote = this.el('selection-speed-up-note');
+    if (speedUpNote) {
+      speedUpNote.hidden = true;
+      speedUpNote.textContent = '';
+    }
+  }
+
+  /**
+   * Shows the Speed Up control while work is in flight.
+   *
+   * The price comes from the snapshot, which derived it from `speedUpCost` at
+   * the same instant as the countdown above it. An unaffordable price is still
+   * shown — the player needs to know *what* they are short of — with the
+   * shortfall spelled out underneath and the button disabled. The simulation
+   * refuses such a command too; this is the explanation, not the guard.
+   */
+  private setSpeedUpAction(
+    speedUp: Extract<BuildingUpgradeSnapshot, { kind: 'in_progress' }>['speedUp'],
+    buildingId: number | undefined,
+    buildingName: string | undefined,
+  ): void {
+    const button = this.el('selection-speed-up') as HTMLButtonElement | null;
+    const note = this.el('selection-speed-up-note');
+    if (!button || speedUp === undefined || buildingId === undefined) return;
+
+    const gemWord = speedUp.costGems === 1 ? 'upgrade.speedUpOneGem' : 'upgrade.speedUp';
+    button.hidden = false;
+    button.textContent = t(gemWord, { gems: speedUp.costGems });
+    button.disabled = !speedUp.affordable;
+    button.dataset.buildingId = String(buildingId);
+    button.setAttribute(
+      'aria-label',
+      t('upgrade.speedUpNamed', { building: buildingName ?? '', gems: speedUp.costGems }),
+    );
+
+    if (note) {
+      note.hidden = speedUp.affordable;
+      note.textContent = speedUp.affordable
+        ? ''
+        : t('upgrade.speedUpUnaffordable', { gems: speedUp.costGems, have: speedUp.gems });
+    }
+  }
+
+  /**
+   * Shows the Cancel Upgrade control while work is in flight.
+   *
+   * Cancelling is always available — the simulation accepts it for any running
+   * upgrade — but it is not free, which is why it opens a confirmation rather
+   * than acting on the first press.
+   */
+  private setCancelUpgradeAction(
+    buildingId: number | undefined,
+    buildingName: string | undefined,
+  ): void {
+    const button = this.el('selection-cancel-upgrade') as HTMLButtonElement | null;
+    if (!button || buildingId === undefined) return;
+
+    button.hidden = false;
+    button.textContent = t('upgrade.cancel');
+    button.disabled = false;
+    button.dataset.buildingId = String(buildingId);
+    button.setAttribute('aria-label', t('upgrade.cancelNamed', { building: buildingName ?? '' }));
+  }
+
+  /**
+   * Opens the confirmation with the consequences of *this* cancellation.
+   *
+   * The body is generated from the preview, never from a template: an ordinary
+   * upgrade keeps its completed level, while a level-0 construction was never a
+   * building and confirming removes it. Both sentences state that the resources
+   * already spent are not returned, because the configured refund for begun
+   * work is zero and a cheerful "are you sure?" would be a lie.
+   */
+  openCancelUpgradeDialog(
+    buildingId: number,
+    buildingName: string,
+    preview: Extract<UpgradeCancelSnapshot, { kind: 'available' }>,
+  ): void {
+    const dialog = this.cancelUpgradeDialog;
+    if (!dialog || !this.cancelConfirmButton) return;
+
+    const title = this.el('cancel-upgrade-title');
+    const consequence = this.el('cancel-upgrade-consequence');
+    const refund = this.el('cancel-upgrade-refund');
+    if (title) title.textContent = t('upgrade.cancelDialogTitle', { building: buildingName });
+
+    if (consequence) {
+      const paid =
+        preview.paidCost === undefined ? '' : this.formatUpgradeResources(preview.paidCost);
+      const base = preview.removesBuilding
+        ? paid === ''
+          ? 'upgrade.cancelNoPaidCostRemoves'
+          : 'upgrade.cancelRemovesBuilding'
+        : paid === ''
+          ? 'upgrade.cancelNoPaidCost'
+          : 'upgrade.cancelKeepsLevel';
+      consequence.textContent = t(base, {
+        level: preview.currentLevel,
+        paid,
+      });
+    }
+
+    if (refund) {
+      // `formatUpgradeResources` renders an empty amount as "Free", which is
+      // right for a price and wrong for a refund. An empty refund is *nothing
+      // comes back*, so it gets its own sentence.
+      const returned = formatResourceAmount(preview.refund);
+      refund.textContent =
+        returned === ''
+          ? t('upgrade.cancelRefundNone')
+          : t('upgrade.cancelRefund', { refund: returned });
+    }
+
+    this.pendingCancelId = buildingId;
+    this.cancelConfirmButton.dataset.buildingId = String(buildingId);
+    this.cancelConfirmButton.textContent = t('upgrade.cancelConfirm');
+    this.cancelConfirmButton.setAttribute(
+      'aria-label',
+      t('upgrade.cancelNamed', { building: buildingName }),
+    );
+    if (this.cancelDismissButton) {
+      this.cancelDismissButton.textContent = t('upgrade.cancelDismiss');
+    }
+
+    if (!dialog.open) dialog.showModal();
+    // The safe choice takes focus. A reflexive Enter or Space after opening
+    // must keep the village, not destroy the work.
+    this.cancelDismissButton?.focus();
+  }
+
+  closeCancelUpgradeDialog(): void {
+    if (this.cancelUpgradeDialog?.open) this.cancelUpgradeDialog.close();
+    this.pendingCancelId = null;
+  }
+
+  /**
+   * Closes the dialog **and** forgets its target.
+   *
+   * `close()` alone only clears `pendingCancelId` when the browser then fires
+   * `close`; this does not depend on that event arriving, so a confirm button
+   * left holding a stale id can never dispatch a second cancellation. Escape and
+   * the backdrop still take the browser's own path and land in
+   * `handleCancelClosed`, which is why that handler also retires the id.
+   */
+  private retireCancelUpgradeDialog(): void {
+    this.closeCancelUpgradeDialog();
+    this.handleCancelClosed();
   }
 
   private upgradeBlockReason(
