@@ -51,6 +51,9 @@ describe('read-only village sessions', () => {
       placement(),
       { id: 'upgrade-1', type: 'StartUpgrade', payload: { buildingId: state.buildings[0]!.id } },
       { id: 'collect-1', type: 'CollectResource', payload: { buildingId: state.buildings[1]!.id } },
+      // The Phase 3 in-flight controls use the same gate, not a UI-only guard.
+      { id: 'speed-1', type: 'SpeedUp', payload: { buildingId: state.buildings[0]!.id } },
+      { id: 'cancel-1', type: 'CancelUpgrade', payload: { buildingId: state.buildings[0]!.id } },
       // Even a command the engine would reject is refused *before* the rules
       // run: the gate is not a side effect of the command being invalid.
       { id: 'upgrade-bogus', type: 'StartUpgrade', payload: { buildingId: 999_999 } },
@@ -107,5 +110,75 @@ describe('read-only village sessions', () => {
     expect(rejected.reason).toBe('rejected');
     if (rejected.reason !== 'rejected') return;
     expect(rejected.error.code).toBe('not_found');
+  });
+});
+
+describe('the in-flight controls go through the one command pipeline', () => {
+  /** A village with one real upgrade in flight, built by the real command. */
+  function upgrading(now = START): PlayerState {
+    const started = runVillageAction(
+      freshState(),
+      { id: 'upgrade-1', type: 'StartUpgrade', payload: { buildingId: 3 } },
+      { config: GAME_CONFIG, now, readOnly: false },
+    );
+    if (!started.ok) throw new Error('fixture failed to start the upgrade');
+    return started.state;
+  }
+
+  it('Speed Up is priced and charged by the simulation, not by the caller', () => {
+    const state = upgrading();
+    const result = runVillageAction(
+      state,
+      { id: 'speed-1', type: 'SpeedUp', payload: { buildingId: 3 } },
+      { config: GAME_CONFIG, now: START + 12_000, readOnly: false },
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.state.buildings.find((b) => b.id === 3)?.level).toBe(2);
+    expect(result.state.buildings.find((b) => b.id === 3)?.upgrade).toBeUndefined();
+    expect(result.state.builders.busy).toHaveLength(0);
+    expect(result.state.resources.gems).toBeLessThan(state.resources.gems!);
+    // The input is untouched (the pipeline returns a new state).
+    expect(state.buildings.find((b) => b.id === 3)?.upgrade).toBeDefined();
+    expect(state.resources.gems).toBe(50);
+  });
+
+  it('refuses Speed Up with insufficient gems and changes nothing', () => {
+    const state = upgrading();
+    state.resources.gems = 0;
+    const before = copy(state);
+
+    const result = runVillageAction(
+      state,
+      { id: 'speed-1', type: 'SpeedUp', payload: { buildingId: 3 } },
+      { config: GAME_CONFIG, now: START, readOnly: false },
+    );
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('rejected');
+    if (result.reason !== 'rejected') return;
+    expect(result.error.code).toBe('insufficient_resources');
+    // A refusal hands back nothing to adopt, and the village is unchanged.
+    expect('state' in result).toBe(false);
+    expect(state).toEqual(before);
+  });
+
+  it('Cancelling an ordinary upgrade keeps the level and frees the builder', () => {
+    const state = upgrading();
+    const result = runVillageAction(
+      state,
+      { id: 'cancel-1', type: 'CancelUpgrade', payload: { buildingId: 3 } },
+      { config: GAME_CONFIG, now: START + 1_000, readOnly: false },
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const well = result.state.buildings.find((b) => b.id === 3);
+    expect(well?.level).toBe(1);
+    expect(well?.upgrade).toBeUndefined();
+    expect(result.state.builders.busy).toHaveLength(0);
+    expect(result.events.map((event) => event.type)).toContain('UpgradeCancelled');
   });
 });

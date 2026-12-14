@@ -172,8 +172,72 @@
               data-hud-action="start-upgrade"
               hidden
             >Upgrade</button>
+            <button
+              type="button"
+              class="selection-upgrade__button selection-upgrade__button--speed"
+              id="selection-speed-up"
+              data-hud-action="speed-up"
+              data-testid="selection-speed-up"
+              hidden
+            >
+              Speed Up
+            </button>
+            <p
+              class="selection-upgrade__note"
+              id="selection-speed-up-note"
+              data-testid="selection-speed-up-note"
+              hidden
+            ></p>
+            <button
+              type="button"
+              class="selection-upgrade__button selection-upgrade__button--danger"
+              id="selection-cancel-upgrade"
+              data-hud-action="open-cancel-upgrade"
+              data-testid="selection-cancel-upgrade"
+              hidden
+            >
+              Cancel Upgrade
+            </button>
           </section>
         </aside>
+        <!--
+          The Cancel Upgrade confirmation. A real <dialog> so the browser owns
+          modality, focus containment and the Escape key; the scene never
+          synthesises a click on it, and only a press of the destructive button
+          inside it dispatches `CancelUpgrade`.
+        -->
+        <dialog
+          class="confirm-dialog"
+          id="cancel-upgrade-dialog"
+          aria-labelledby="cancel-upgrade-title"
+          aria-describedby="cancel-upgrade-consequence"
+          data-testid="cancel-upgrade-dialog"
+        >
+          <h2 class="confirm-dialog__title" id="cancel-upgrade-title"></h2>
+          <p class="confirm-dialog__body" id="cancel-upgrade-consequence"></p>
+          <p
+            class="confirm-dialog__body confirm-dialog__body--muted"
+            id="cancel-upgrade-refund"
+          ></p>
+          <div class="confirm-dialog__actions">
+            <button
+              type="button"
+              class="confirm-dialog__button"
+              id="cancel-upgrade-dismiss"
+              data-testid="cancel-upgrade-dismiss"
+            >
+              Keep upgrading
+            </button>
+            <button
+              type="button"
+              class="confirm-dialog__button confirm-dialog__button--danger"
+              id="cancel-upgrade-confirm"
+              data-testid="cancel-upgrade-confirm"
+            >
+              Cancel upgrade
+            </button>
+          </div>
+        </dialog>
         <p
           class="hud__save-status"
           id="save-status"

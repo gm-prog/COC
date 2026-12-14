@@ -786,3 +786,82 @@ same-length-different-order paths.
 untouched: a stroke is still N ordinary `PlaceBuilding` commands through `planWallStroke`, and a
 tile that is erased is never planned, so it is never charged for and never counted against the Keep's
 wall limit.
+
+## D41 · 2026-10-23 · Cancelling an upgrade asks once, in a native dialog, and says what it costs
+
+**The confirmation is the browser's, not a second widget.** The Cancel Upgrade button opens a real
+`<dialog>` with `showModal()`. That one choice buys modality, focus containment, Escape-to-dismiss and
+top-layer stacking, all of which a styled `<div>` would have to re-implement and would get subtly
+wrong on a phone. The HUD is a DOM layer over the canvas, and its root is deliberately
+`pointer-events: none`; a hand-rolled overlay would have needed its own backdrop that swallows canvas
+taps, its own focus trap, its own Escape handler and its own stacking level above the shop (z-index 30) — four pieces of infrastructure for one prompt. The native element has none of those failure
+modes, and it is the platform's own idea of "stop and read this".
+
+**It restates the consequence instead of asking "are you sure?".** NN/g's guidance is explicit that a
+confirmation must state what the computer is about to do, and that a generic prompt trains people to
+click through it (Jakob Nielsen, "Confirmation Dialogs Can Prevent User Errors — If Not Overused",
+Nielsen Norman Group, 18 February 2018, <https://www.nngroup.com/articles/confirmation-dialog/>;
+guideline 3 is "be specific and inform users about the consequence", guideline 4 prefers response
+labels that summarise the outcome over Yes/No, and guideline 6 says not to give the dialog a default
+_Yes_). So the body is generated from the same preview the command will be checked against:
+an ordinary upgrade says the building _stays at level N_ and that the resources already paid are
+**not refunded**; a level-0 construction says confirming _removes it from the map and frees its
+tiles_, and the same about the money. The refund line comes from `refundFor`, not from a number
+written here — today the configured fraction for begun work is zero, so it reads "Refund: none". If
+the balance data ever pays something back, the dialog follows without an edit.
+
+**The safe button takes focus, and the destructive one names the action.** "Keep upgrading" is
+focused when the dialog opens, so a reflex Enter or Space keeps the village. The confirm button says
+"Cancel upgrade" rather than "OK", because the label is what people read. Opening the dialog touches
+nothing: no command, no state, no save. Two separate mechanisms make a dismissal silent — the
+dismiss path never calls the cancel handler, and the handler that the command hangs off is reachable
+only from the confirm button, which carries the building id it was opened for.
+
+**Live panel versus an open confirmation.** A confirmation may only stand over work that is still
+running on the exact building it names. `setUpgradePanel` closes it when the selection moves elsewhere
+_and_ when the snapshot stops being `in_progress` — an upgrade finishing under an open dialog would
+otherwise leave a prompt offering to cancel work that no longer exists. The check happens **before**
+the panel's controls are reset, so the button under the dialog keeps a live target and the same
+upgrade can be cancelled without re-selecting it.
+
+**What this does not decide.** The gem price, the refund fraction, the durations, the builder
+assignment and the level-0 removal rule all stay where they were; the dialog only explains them. No
+new command, no client-side refund arithmetic, and no optimistic mutation: both controls adopt the
+state the simulation returns, and a refusal adopts nothing.
+
+## D42 · 2026-10-24 · In-flight actions reconcile to their own timestamp before they dispatch
+
+**The defect was in the client, not in the rules.** `applyCommand` already catches up the state it is
+handed before it evaluates anything, so an overdue `SpeedUp` or `CancelUpgrade` was always _refused_
+by the simulation — no player could lose a finished upgrade or pay the one-gem floor for work already
+done. What was wrong is what the scene did with that refusal: `reportActionRefusal` rebuilt the panel
+from the scene's **stale** `playerState`, which still said the building was upgrading. The player saw
+an error over a panel that continued to offer the dead action, and the completion that had actually
+happened was not adopted or saved until the next one-second tick. The rule was safe; the screen lied.
+
+**One reconciliation, before every action.** `reconcileForAction(now)` is now called at the top of
+Speed Up, open-Cancel and confirm-Cancel. It runs the same `catchUp` the once-a-second tick runs, at
+the same clamped `getNow()` instant, adopts the result, and persists **only when completions produced
+events** — the identical rule the tick already used (`lastAccruedAt` reproduces accrual after a
+reload, so pure accrual is deliberately not written). Nothing new schedules time. There is no second
+clock, no second catch-up loop and no duplicated completion logic: the completion rules stay in
+`packages/sim-core`, and this helper only asks them what happened. When the clock has not advanced
+past the watermark — the read-only case — the helper returns the state untouched.
+
+**Natural completion wins, per building.** Each handler asks whether _its own target_ finished at or
+before the action timestamp, and if so stops: it announces that the work completed and dispatches no
+command. That check is per building, not global, so another upgrade finishing during the same
+reconciliation does not block or cancel the action the player asked for. The `fromLevel` on the
+`UpgradeFinished` event distinguishes a finished construction from a finished upgrade, so the
+sentence is accurate in both cases.
+
+**Read-only is a session fact, so the HUD is told it.** A restored `clock_behind` record can contain
+an upgrade in flight. The panel now receives `readOnly` and, for that case, keeps the upgrade visible
+— countdown, target level, stats — while showing both controls disabled, with one explanation linked
+by `aria-describedby`. That is presentation, never protection: `runVillageAction` still refuses both
+commands before the rules run, and the browser journey proves a real restored village with a real
+in-flight upgrade writes nothing and keeps its revision.
+
+**What this does not decide.** No command, no simulation rule, no price, refund, duration, builder
+count or Keep progression changes. Refusals still adopt nothing and write nothing; a successful action
+still adopts the state the command returned.

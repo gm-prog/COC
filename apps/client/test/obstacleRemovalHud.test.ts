@@ -266,6 +266,9 @@ describe('dispatching the action', () => {
       onStartUpgrade: () => {},
       onMoveBuilding: () => {},
       onRemoveObstacle: (id) => received.push(id),
+      onSpeedUp: () => {},
+      onOpenCancelUpgrade: () => {},
+      onCancelUpgrade: () => {},
     });
 
     // Select one obstacle, then click exactly what the panel would send: this
@@ -290,6 +293,9 @@ describe('dispatching the action', () => {
       onStartUpgrade: () => {},
       onMoveBuilding: () => {},
       onRemoveObstacle: (id) => received.push(id),
+      onSpeedUp: () => {},
+      onOpenCancelUpgrade: () => {},
+      onCancelUpgrade: () => {},
     });
 
     click({ hudAction: 'remove-obstacle' });
@@ -310,6 +316,9 @@ describe('dispatching the action', () => {
       onStartUpgrade: () => calls.push('upgrade'),
       onMoveBuilding: () => calls.push('move'),
       onRemoveObstacle: () => calls.push('remove'),
+      onSpeedUp: () => calls.push('speed'),
+      onOpenCancelUpgrade: () => calls.push('open-cancel'),
+      onCancelUpgrade: () => calls.push('cancel-upgrade'),
     });
 
     click({ hudAction: 'remove-obstacle', obstacleId: '5' });
