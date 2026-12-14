@@ -805,3 +805,66 @@ body {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+.work-progress {
+  height: 6px;
+  margin-block: 3px 5px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #303844;
+}
+
+.work-progress__fill {
+  height: 100%;
+  background: var(--accent);
+}
+
+.selection-work-progress {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.completion-notices {
+  position: absolute;
+  right: max(12px, env(safe-area-inset-right));
+  bottom: max(62px, calc(env(safe-area-inset-bottom) + 52px));
+  width: min(255px, 44vw);
+  display: grid;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.completion-notice {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 7px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.completion-notice button {
+  pointer-events: auto;
+  min-width: 26px;
+  min-height: 26px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel);
+  color: inherit;
+  cursor: pointer;
+}
+
+/* On narrow screens the selection/placement controls take priority. */
+@media (max-width: 600px) {
+  .completion-notices {
+    top: 34%;
+    bottom: auto;
+    width: min(255px, calc(100vw - 24px));
+  }
+
+}

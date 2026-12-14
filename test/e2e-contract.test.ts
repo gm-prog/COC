@@ -34,6 +34,7 @@ const SPEC_FILES = [
   'e2e/phase3-move-mode.spec.ts',
   'e2e/phase3-obstacle-removal.spec.ts',
   'e2e/phase3-wall-drag.spec.ts',
+  'e2e/phase3-construction-feedback.spec.ts',
 ];
 
 /** The fixed viewport from `playwright.config.ts`. */

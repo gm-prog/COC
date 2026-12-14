@@ -1,4 +1,4 @@
-import type { CommandErrorCode, GameConfig, PlayerState } from '@coc/sim-core';
+import type { CommandErrorCode, GameConfig, GameEvent, PlayerState } from '@coc/sim-core';
 import { t, type TranslationKey, type TranslationParams } from './i18n';
 import { runVillageAction } from './villageActions';
 
@@ -50,6 +50,7 @@ export type WallStrokePlan =
       rejected: WallStrokeRejection | null;
       /** Rolling draft after the accepted segments (the input state when none). */
       state: PlayerState;
+      events: GameEvent[];
       /** True exactly when at least one segment was accepted. */
       changed: boolean;
     };
@@ -166,6 +167,7 @@ export function planWallStroke(args: {
   if (args.readOnly) return { kind: 'refused', reason: 'read_only' };
 
   let draft = args.state;
+  const events: GameEvent[] = [];
   const accepted: WallTile[] = [];
   let rejected: WallStrokeRejection | null = null;
 
@@ -189,6 +191,7 @@ export function planWallStroke(args: {
     }
 
     draft = result.state;
+    events.push(...result.events);
     accepted.push({ x: tile.x, y: tile.y });
   }
 
@@ -198,6 +201,7 @@ export function planWallStroke(args: {
     accepted,
     rejected,
     state: draft,
+    events,
     changed: accepted.length > 0,
   };
 }

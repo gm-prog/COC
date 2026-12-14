@@ -1,3 +1,11 @@
+import { CompletionToasts } from './completionToasts';
+import type { CompletionNotice } from './villageCompletion';
+import {
+  buildingLabelKey,
+  progressLabelKey,
+  workKindKey,
+  type WorkProgress,
+} from './villageProgress';
 import { t, type TranslationKey, type TranslationParams } from './i18n';
 import {
   formatRemainingDuration,
@@ -180,13 +188,21 @@ export class Hud {
     }
   };
 
+  private readonly completionToasts: CompletionToasts;
+
   constructor(root: HTMLElement) {
     this.root = root;
+    this.completionToasts = new CompletionToasts(this.el('completion-notices'));
     this.cancelUpgradeDialog = this.el('cancel-upgrade-dialog') as HTMLDialogElement | null;
     this.root.addEventListener('click', this.handleHudClick);
   }
 
+  showCompletionNotices(notices: readonly CompletionNotice[]): void {
+    for (const notice of notices) this.completionToasts.show(notice);
+  }
+
   dispose(): void {
+    this.completionToasts.dispose();
     this.root.removeEventListener('click', this.handleHudClick);
     this.cancelDismissButton?.removeEventListener('click', this.handleCancelDismiss);
     this.cancelConfirmButton?.removeEventListener('click', this.handleCancelConfirm);
@@ -594,23 +610,36 @@ export class Hud {
       countdowns.hidden = snapshot.builders.busy.length === 0;
       for (const builder of snapshot.builders.busy) {
         const item = document.createElement('li');
-        const knownLabels: Record<string, TranslationKey> = {
-          keep: 'building.keep',
-          gold_mine: 'building.gold_mine',
-          essence_well: 'building.essence_well',
-          gold_store: 'building.gold_store',
-          essence_store: 'building.essence_store',
-          wall: 'building.wall',
-        };
-        const labelKey = knownLabels[builder.buildingType];
-        const building = labelKey ? t(labelKey) : t('builders.unknownBuilding');
-        item.textContent = t('builders.busyItem', {
-          building,
-          remaining: formatRemainingDuration(builder.remainingMs),
-        });
+        const building = t(buildingLabelKey(builder.buildingType));
+        const remaining = formatRemainingDuration(builder.remainingMs);
+        const progress = builder.progress;
+        item.textContent = progress
+          ? t('builders.busyItemProgress', {
+              building,
+              kind: t(workKindKey(progress.kind)),
+              percent: progress.percent,
+              remaining,
+            })
+          : t('builders.busyItem', { building, remaining });
+        if (progress) item.append(this.createWorkBar(building, progress));
         countdowns.append(item);
       }
     }
+  }
+
+  private createWorkBar(building: string, progress: WorkProgress): HTMLElement {
+    const bar = document.createElement('div');
+    bar.className = 'work-progress';
+    bar.setAttribute('role', 'progressbar');
+    bar.setAttribute('aria-label', t(progressLabelKey(progress.kind), { building }));
+    bar.setAttribute('aria-valuemin', '0');
+    bar.setAttribute('aria-valuemax', '100');
+    bar.setAttribute('aria-valuenow', String(progress.percent));
+    const fill = document.createElement('div');
+    fill.className = 'work-progress__fill';
+    fill.style.width = `${progress.percent}%`;
+    bar.append(fill);
+    return bar;
   }
 
   setSelection(
@@ -623,6 +652,7 @@ export class Hud {
       entityId?: number;
       collection?: { resource: ResourceId; amount: number };
       upgrade?: BuildingUpgradeSnapshot;
+      progress?: WorkProgress | null;
       /** Configured reward an obstacle would grant if removed. */
       reward?: ResourceAmount;
       /** True when part of that reward is subject to a storage cap. */
@@ -648,6 +678,20 @@ export class Hud {
     // could still dispatch. Each action only ever holds its own kind of id.
     this.setMoveAction(details);
     this.setRemoveAction(details);
+    const work = this.el('selection-work-progress');
+    if (work) {
+      const progress = details?.kind === 'building' ? details.progress : null;
+      work.replaceChildren();
+      work.hidden = !progress;
+      if (details && progress) {
+        work.textContent = t('builders.progressMeta', {
+          kind: t(workKindKey(progress.kind)),
+          percent: progress.percent,
+        });
+        work.append(this.createWorkBar(t(buildingLabelKey(details.id)), progress));
+      }
+    }
+
 
     if (!details) {
       panel.hidden = true;
