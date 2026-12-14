@@ -18,8 +18,8 @@ import { keepTwoSave } from './support/keepTwoVillage';
  *   Keep 1. Scenario A proves the gate still holds rather than weakening it.
  * - **Keep 2** is seeded as a test-only save (`support/keepTwoVillage.ts`) and
  *   restored through the ordinary `bootstrapVillage` path after a reload. That
- *   is a fixture, not proof that a player can reach Keep 2 — Gate C item 18
- *   stays open.
+ *   remains an isolated fixture, not progression proof; the fresh-village
+ *   journey in `phase3-keep2-progression.spec.ts` proves Gate C item 18.
  *
  * ## Why the strokes stop after two segments
  *

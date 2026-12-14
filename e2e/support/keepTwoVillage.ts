@@ -10,13 +10,14 @@ import { CONFIG_VERSION } from '../../packages/game-data/src/version';
  * it seeds a valid Keep 2 record instead and lets the app restore it through the
  * normal `bootstrapVillage` path.
  *
- * This is a fixture, **not** proof that a player can reach Keep 2: the Keep
- * upgrade journey is Gate C item 18 and stays open. Nothing here is production
- * code, no validation is bypassed, and the record is written in the ordinary
- * schema-v2 envelope, so a fixture that stopped being valid would come back as
- * `unreadable` and fail the test loudly. `test/e2e-contract.test.ts` runs this
- * save through the real `checkSaveEnvelope` and `validatePersistedState` so a
- * config change fails there first, without a browser.
+ * This remains an isolated fixture, **not** progression proof. The separate
+ * fresh-village journey in `e2e/phase3-keep2-progression.spec.ts` proves Gate C
+ * item 18. Nothing here is production code, no validation is bypassed, and the
+ * record is written in the ordinary schema-v2 envelope, so a fixture that
+ * stopped being valid would come back as `unreadable` and fail loudly.
+ * `test/e2e-contract.test.ts` runs this save through the real
+ * `checkSaveEnvelope` and `validatePersistedState` so a config change fails
+ * there first, without a browser.
  *
  * The layout is the starter's, with only the Keep's completed level raised: the
  * same buildings, the same seven obstacles (including the rock at 6, 20) and the
