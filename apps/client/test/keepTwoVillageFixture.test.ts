@@ -24,8 +24,8 @@ import {
  * a balance or schema change fails here first, with a readable message instead
  * of a Playwright timeout.
  *
- * It is a fixture, **not** evidence that a player can reach Keep 2 — Gate C
- * item 18 is still open.
+ * It is isolated test data, **not** progression evidence; the independent
+ * fresh-village browser journey proves Gate C item 18.
  */
 
 const NOW = 1_700_000_000_000;
