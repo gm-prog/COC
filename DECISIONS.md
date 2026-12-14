@@ -786,3 +786,41 @@ same-length-different-order paths.
 untouched: a stroke is still N ordinary `PlaceBuilding` commands through `planWallStroke`, and a
 tile that is erased is never planned, so it is never charged for and never counted against the Keep's
 wall limit.
+
+## D41 · 2026-10-23 · Cancelling an upgrade asks once, in a native dialog, and says what it costs
+
+**The confirmation is the browser's, not a second widget.** The Cancel Upgrade button opens a real
+`<dialog>` with `showModal()`. That one choice buys modality, focus containment, Escape-to-dismiss and
+top-layer stacking, all of which a styled `<div>` would have to re-implement and would get subtly
+wrong on a phone. The HUD is a DOM layer over the canvas, and its root is deliberately
+`pointer-events: none`; a hand-rolled overlay would have needed its own backdrop that swallows canvas
+taps, its own focus trap, its own Escape handler and its own stacking level above the shop (z-index 30) — four pieces of infrastructure for one prompt. The native element has none of those failure
+modes, and it is the platform's own idea of "stop and read this".
+
+**It restates the consequence instead of asking "are you sure?".** NN/g's guidance is explicit that a
+confirmation must state what the computer is about to do, and that a generic prompt trains people to
+click through it. So the body is generated from the same preview the command will be checked against:
+an ordinary upgrade says the building _stays at level N_ and that the resources already paid are
+**not refunded**; a level-0 construction says confirming _removes it from the map and frees its
+tiles_, and the same about the money. The refund line comes from `refundFor`, not from a number
+written here — today the configured fraction for begun work is zero, so it reads "Refund: none". If
+the balance data ever pays something back, the dialog follows without an edit.
+
+**The safe button takes focus, and the destructive one names the action.** "Keep upgrading" is
+focused when the dialog opens, so a reflex Enter or Space keeps the village. The confirm button says
+"Cancel upgrade" rather than "OK", because the label is what people read. Opening the dialog touches
+nothing: no command, no state, no save. Two separate mechanisms make a dismissal silent — the
+dismiss path never calls the cancel handler, and the handler that the command hangs off is reachable
+only from the confirm button, which carries the building id it was opened for.
+
+**Live panel versus an open confirmation.** A confirmation may only stand over work that is still
+running on the exact building it names. `setUpgradePanel` closes it when the selection moves elsewhere
+_and_ when the snapshot stops being `in_progress` — an upgrade finishing under an open dialog would
+otherwise leave a prompt offering to cancel work that no longer exists. The check happens **before**
+the panel's controls are reset, so the button under the dialog keeps a live target and the same
+upgrade can be cancelled without re-selecting it.
+
+**What this does not decide.** The gem price, the refund fraction, the durations, the builder
+assignment and the level-0 removal rule all stay where they were; the dialog only explains them. No
+new command, no client-side refund arithmetic, and no optimistic mutation: both controls adopt the
+state the simulation returns, and a refusal adopts nothing.
