@@ -90,9 +90,21 @@ async function startUpgrade(page: Page): Promise<void> {
 }
 
 /** The committed record, read straight from IndexedDB. */
-async function storedRecord(
-  page: Page,
-): Promise<{ revision?: number; state: { resources: { gems: number } } } | undefined> {
+async function storedRecord(page: Page): Promise<
+  | {
+      revision?: number;
+      state: {
+        resources: { gold: number; gems: number };
+        builders: { busy: { buildingId: number }[] };
+        buildings: {
+          id: number;
+          level: number;
+          upgrade?: { toLevel: number; finishAt: number };
+        }[];
+      };
+    }
+  | undefined
+> {
   return page.evaluate(async () => {
     const database = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open('emberhold');
@@ -110,6 +122,14 @@ async function storedRecord(
       database.close();
     }
   });
+}
+
+async function storedUpgradeFinishAt(page: Page, buildingId: number): Promise<number> {
+  const building = (await storedRecord(page))?.state.buildings.find(
+    (candidate) => candidate.id === buildingId,
+  );
+  if (!building?.upgrade) throw new Error(`building ${buildingId} has no stored upgrade`);
+  return building.upgrade.finishAt;
 }
 
 async function storedRevision(page: Page): Promise<number> {
@@ -250,6 +270,139 @@ test('2. cancelling an ordinary upgrade keeps its level and frees the builder', 
   await expect(page.locator('#selection-upgrade-title')).toHaveText('Next: level 2');
 
   browserErrors.expectNone('the upgrade and Cancel journey');
+});
+
+test('natural completion wins when Cancel is confirmed just after finishAt', async ({ page }) => {
+  const browserErrors = collectBrowserErrors(page);
+
+  await page.clock.install({ time: START_TIME });
+  await page.goto('/');
+  await expect(page.locator('#game canvas')).toBeVisible();
+  await freezeClock(page);
+  await page.clock.runFor(SAVE_DEBOUNCE_MS);
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-save-state', 'saved');
+  const revisionBefore = await storedRevision(page);
+
+  await selectBuilding(page, MINE_TILE, 'Gold Mine');
+  await startUpgrade(page);
+  await expect(page.locator('#resource-gold-value')).toHaveText('770 / 1000');
+  await expect(page.locator('#resource-gems-value')).toHaveText('50');
+  await expect(page.locator('#builders-count')).toHaveText('1 / 2 available');
+  await page.clock.runFor(SAVE_DEBOUNCE_MS);
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-save-state', 'saved');
+
+  const finishAt = await storedUpgradeFinishAt(page, 2);
+  const now = await page.evaluate(() => Date.now());
+  expect(finishAt).toBeGreaterThan(now);
+  await page.clock.setSystemTime(new Date(finishAt - 1));
+  await expect(page.getByTestId('selection-cancel-upgrade')).toBeVisible();
+  await page.getByTestId('selection-cancel-upgrade').click();
+
+  const dialog = page.getByTestId('cancel-upgrade-dialog');
+  await expect(dialog).toBeVisible();
+  await page.clock.setSystemTime(new Date(finishAt + 1));
+  await page.getByTestId('cancel-upgrade-confirm').click();
+
+  await expect(dialog).toBeHidden();
+  await expect(page.locator('#selection-meta')).toHaveText('Level 2 · Tile 14, 17');
+  await expect(page.locator('#selection-upgrade-title')).toHaveText('Next: level 3');
+  await expect(page.locator('#resource-gold-value')).toHaveText('770 / 1000');
+  await expect(page.locator('#resource-gems-value')).toHaveText('50');
+  await expect(page.locator('#builders-count')).toHaveText('2 / 2 available');
+  await expect(page.locator('#builder-countdowns')).toBeHidden();
+  await expect(page.getByTestId('selection-speed-up')).toBeHidden();
+  await expect(page.getByTestId('selection-cancel-upgrade')).toBeHidden();
+  await expect(page.getByTestId('hint')).toHaveText(
+    'Gold Mine finished upgrading while you were looking at it.',
+  );
+
+  await page.clock.runFor(SAVE_DEBOUNCE_MS);
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-save-state', 'saved');
+  const saved = await storedRecord(page);
+  expect(saved?.revision).toBeGreaterThan(revisionBefore);
+  expect(saved?.state.resources).toMatchObject({ gold: 770, gems: 50 });
+  expect(saved?.state.buildings.find((building) => building.id === 2)).toMatchObject({
+    level: 2,
+  });
+  expect(saved?.state.buildings.find((building) => building.id === 2)?.upgrade).toBeUndefined();
+  expect(saved?.state.builders.busy).toEqual([]);
+
+  await page.reload();
+  await expect(page.locator('#game canvas')).toBeVisible();
+  await expect(page.locator('#resource-gold-value')).toHaveText('770 / 1000');
+  await expect(page.locator('#resource-gems-value')).toHaveText('50');
+  await selectBuilding(page, MINE_TILE, 'Gold Mine');
+  await expect(page.locator('#selection-meta')).toHaveText('Level 2 · Tile 14, 17');
+  await expect(page.locator('#selection-upgrade-title')).toHaveText('Next: level 3');
+  await expect(page.locator('#builders-count')).toHaveText('2 / 2 available');
+
+  browserErrors.expectNone('the Cancel-after-completion journey');
+});
+
+test('natural completion wins when the still-visible Speed Up is clicked after finishAt', async ({
+  page,
+}) => {
+  const browserErrors = collectBrowserErrors(page);
+
+  await page.clock.install({ time: START_TIME });
+  await page.goto('/');
+  await expect(page.locator('#game canvas')).toBeVisible();
+  await freezeClock(page);
+  await page.clock.runFor(SAVE_DEBOUNCE_MS);
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-save-state', 'saved');
+  const revisionBefore = await storedRevision(page);
+
+  await selectBuilding(page, MINE_TILE, 'Gold Mine');
+  await startUpgrade(page);
+  await expect(page.locator('#resource-gold-value')).toHaveText('770 / 1000');
+  await expect(page.locator('#resource-gems-value')).toHaveText('50');
+  await expect(page.locator('#builders-count')).toHaveText('1 / 2 available');
+  await page.clock.runFor(SAVE_DEBOUNCE_MS);
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-save-state', 'saved');
+
+  const finishAt = await storedUpgradeFinishAt(page, 2);
+  const now = await page.evaluate(() => Date.now());
+  expect(finishAt).toBeGreaterThan(now);
+  await page.clock.setSystemTime(new Date(finishAt + 1));
+
+  const speedUp = page.getByTestId('selection-speed-up');
+  await expect(speedUp).toBeVisible();
+  await expect(speedUp).toHaveText('Speed Up · 1 gem');
+  await speedUp.click();
+
+  await expect(page.locator('#selection-meta')).toHaveText('Level 2 · Tile 14, 17');
+  await expect(page.locator('#selection-upgrade-title')).toHaveText('Next: level 3');
+  await expect(page.locator('#resource-gold-value')).toHaveText('770 / 1000');
+  await expect(page.locator('#resource-gems-value')).toHaveText('50');
+  await expect(page.locator('#builders-count')).toHaveText('2 / 2 available');
+  await expect(page.locator('#builder-countdowns')).toBeHidden();
+  await expect(speedUp).toBeHidden();
+  await expect(page.getByTestId('selection-cancel-upgrade')).toBeHidden();
+  await expect(page.getByTestId('hint')).toHaveText(
+    'Gold Mine finished upgrading while you were looking at it.',
+  );
+
+  await page.clock.runFor(SAVE_DEBOUNCE_MS);
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-save-state', 'saved');
+  const saved = await storedRecord(page);
+  expect(saved?.revision).toBeGreaterThan(revisionBefore);
+  expect(saved?.state.resources).toMatchObject({ gold: 770, gems: 50 });
+  expect(saved?.state.buildings.find((building) => building.id === 2)).toMatchObject({
+    level: 2,
+  });
+  expect(saved?.state.buildings.find((building) => building.id === 2)?.upgrade).toBeUndefined();
+  expect(saved?.state.builders.busy).toEqual([]);
+
+  await page.reload();
+  await expect(page.locator('#game canvas')).toBeVisible();
+  await expect(page.locator('#resource-gold-value')).toHaveText('770 / 1000');
+  await expect(page.locator('#resource-gems-value')).toHaveText('50');
+  await selectBuilding(page, MINE_TILE, 'Gold Mine');
+  await expect(page.locator('#selection-meta')).toHaveText('Level 2 · Tile 14, 17');
+  await expect(page.locator('#selection-upgrade-title')).toHaveText('Next: level 3');
+  await expect(page.locator('#builders-count')).toHaveText('2 / 2 available');
+
+  browserErrors.expectNone('the Speed-Up-after-completion journey');
 });
 
 test('3. cancelling a level-0 construction removes the building and frees its tiles', async ({
