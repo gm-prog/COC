@@ -32,6 +32,7 @@ class FakeActionElement extends FakeElement {
 
 interface FakeNode {
   hidden: boolean;
+  getBoundingClientRect?: () => { left: number; top: number; right: number; bottom: number };
   disabled: boolean;
   open?: boolean;
   textContent: string;
@@ -40,6 +41,7 @@ interface FakeNode {
   classList: { add: (name: string) => void; remove: (...names: string[]) => void };
   setAttribute: (name: string, value: string) => void;
   getAttribute: (name: string) => string | null;
+  removeAttribute: (name: string) => void;
   showModal?: () => void;
   close?: () => void;
   focus?: () => void;
@@ -90,6 +92,9 @@ function fakeNode(id: string): FakeNode {
       node.attributes[name] = value;
     },
     getAttribute: (name) => node.attributes[name] ?? null,
+    removeAttribute: (name) => {
+      delete node.attributes[name];
+    },
     focus: () => {},
     addEventListener: (type, listener) => {
       listeners.set(type, [...(listeners.get(type) ?? []), listener]);
@@ -113,10 +118,16 @@ function fakeNode(id: string): FakeNode {
       node.open = false;
       for (const listener of listeners.get('close') ?? []) listener();
     };
+    node.getBoundingClientRect = () => ({ left: 100, top: 100, right: 500, bottom: 400 });
     node.focus = () => {};
   }
-  (node as FakeNode & { emit?: (type: string) => void }).emit = (type: string) => {
-    for (const listener of listeners.get(type) ?? []) listener();
+  (node as FakeNode & { emit?: (type: string, event?: unknown) => void }).emit = (
+    type: string,
+    event?: unknown,
+  ) => {
+    for (const listener of listeners.get(type) ?? []) {
+      (listener as (argument?: unknown) => void)(event);
+    }
   };
   return node;
 }
@@ -126,6 +137,7 @@ function fakeHud(): {
   nodes: Record<string, FakeNode>;
   click: (dataset: Record<string, string>) => void;
   press: (id: string) => void;
+  pointerDown: (id: string, event: unknown) => void;
   closeDialogFromBrowser: () => void;
 } {
   const nodes: Record<string, FakeNode> = {};
@@ -154,6 +166,12 @@ function fakeHud(): {
     },
     press: (id) => {
       (nodes[id] as FakeNode & { emit?: (type: string) => void }).emit?.('click');
+    },
+    pointerDown: (id, event) => {
+      (nodes[id] as FakeNode & { emit?: (type: string, event?: unknown) => void }).emit?.(
+        'pointerdown',
+        event,
+      );
     },
     // Escape (or the platform closing the dialog) flips `open` *and* fires
     // `close`; this simulates the browser, not a bare event.
@@ -304,6 +322,19 @@ describe('in-flight upgrade panel', () => {
     expect(nodes['selection-speed-up']!.dataset.buildingId).toBeUndefined();
   });
 
+  it('uses a grammatically correct accessible name for a one-gem Speed Up', () => {
+    const { hud, nodes } = fakeHud();
+    hud.setShopHandlers(emptyHandlers());
+
+    // The starter well's 32 s upgrade prices at the 1-gem floor.
+    hud.setSelection(wellSelection(upgradingWell(), 0));
+
+    expect(nodes['selection-speed-up']!.textContent).toContain('1 gem');
+    expect(nodes['selection-speed-up']!.attributes['aria-label']).toBe(
+      'Speed up the upgrade of Essence Well for 1 gem',
+    );
+  });
+
   it('names the exact building in each aria-label', () => {
     const { hud, nodes } = fakeHud();
     hud.setShopHandlers(emptyHandlers());
@@ -313,7 +344,7 @@ describe('in-flight upgrade panel', () => {
       'Cancel the upgrade of Essence Well',
     );
     expect(nodes['selection-speed-up']!.attributes['aria-label']).toMatch(
-      /^Speed up the upgrade of Essence Well for \d+ gems$/,
+      /^Speed up the upgrade of Essence Well for \d+ gems?$/,
     );
   });
 });
@@ -416,6 +447,51 @@ describe('cancel confirmation', () => {
     expect(confirmed).toEqual([3]);
     // The dialog retires itself before the command runs.
     expect(nodes['cancel-upgrade-dialog']!.open).toBe(false);
+  });
+
+  it('dismisses on a backdrop press and dispatches nothing', () => {
+    const { hud, nodes, pointerDown } = fakeHud();
+    const confirmed: number[] = [];
+    hud.setShopHandlers({ ...emptyHandlers(), onCancelUpgrade: (id) => confirmed.push(id) });
+    const preview = getUpgradeCancel(upgradingWell(), GAME_CONFIG, 3);
+    if (preview.kind !== 'available') throw new Error('expected work');
+    hud.openCancelUpgradeDialog(3, 'Essence Well', preview);
+
+    // A press outside the panel's box targets the dialog element itself.
+    pointerDown('cancel-upgrade-dialog', {
+      target: nodes['cancel-upgrade-dialog'],
+      clientX: 20,
+      clientY: 20,
+    });
+
+    expect(nodes['cancel-upgrade-dialog']!.open).toBe(false);
+    expect(confirmed).toEqual([]);
+    expect(nodes['cancel-upgrade-confirm']!.dataset.buildingId).toBeUndefined();
+  });
+
+  it('does not dismiss on a press inside the dialog body', () => {
+    const { hud, nodes, pointerDown } = fakeHud();
+    hud.setShopHandlers(emptyHandlers());
+    const preview = getUpgradeCancel(upgradingWell(), GAME_CONFIG, 3);
+    if (preview.kind !== 'available') throw new Error('expected work');
+    hud.openCancelUpgradeDialog(3, 'Essence Well', preview);
+
+    // Inside the content box but dispatched at the dialog (some browsers report
+    // padding this way). Geometry, not the target alone, decides.
+    pointerDown('cancel-upgrade-dialog', {
+      target: nodes['cancel-upgrade-dialog'],
+      clientX: 300,
+      clientY: 200,
+    });
+    expect(nodes['cancel-upgrade-dialog']!.open).toBe(true);
+
+    // And a press on a child (a button, a paragraph) is never a backdrop press.
+    pointerDown('cancel-upgrade-title', {
+      target: nodes['cancel-upgrade-title'],
+      clientX: 20,
+      clientY: 20,
+    });
+    expect(nodes['cancel-upgrade-dialog']!.open).toBe(true);
   });
 
   it('ignores a confirm whose id was cleared, rather than commanding id 0', () => {
@@ -532,6 +608,64 @@ function emptyHandlers() {
     onCancelUpgrade: () => {},
   };
 }
+
+describe('read-only sessions with work in flight', () => {
+  it('keeps the upgrade visible but offers neither control as usable', () => {
+    const { hud, nodes } = fakeHud();
+    hud.setShopHandlers(emptyHandlers());
+    const state = upgradingWell();
+
+    hud.setSelection({ ...wellSelection(state, 0), readOnly: true });
+
+    // The facts stay: the player can still see that work is running.
+    expect(nodes['selection-upgrade-title']!.textContent).toContain('Upgrading to level 2');
+    expect(nodes['selection-upgrade-cost']!.textContent).toContain('Time remaining');
+
+    // Neither action looks usable, and neither names a target.
+    expect(nodes['selection-speed-up']!.hidden).toBe(false);
+    expect(nodes['selection-speed-up']!.disabled).toBe(true);
+    expect(nodes['selection-cancel-upgrade']!.disabled).toBe(true);
+    expect(nodes['selection-speed-up']!.dataset.buildingId).toBeUndefined();
+    expect(nodes['selection-cancel-upgrade']!.dataset.buildingId).toBeUndefined();
+  });
+
+  it('explains why, visibly and for assistive technology', () => {
+    const { hud, nodes } = fakeHud();
+    hud.setShopHandlers(emptyHandlers());
+    hud.setSelection({ ...wellSelection(upgradingWell(), 0), readOnly: true });
+
+    const note = nodes['selection-speed-up-note']!;
+    expect(note.hidden).toBe(false);
+    expect(note.textContent).toContain('Read-only session');
+    expect(note.textContent).toContain('unavailable');
+    // A disabled control whose reason is only visual is a dead end: the note is
+    // part of both controls' accessible description.
+    expect(nodes['selection-speed-up']!.attributes['aria-describedby']).toBe(
+      'selection-speed-up-note',
+    );
+    expect(nodes['selection-cancel-upgrade']!.attributes['aria-describedby']).toBe(
+      'selection-speed-up-note',
+    );
+  });
+
+  it('restores full behaviour when the session is writable again', () => {
+    const { hud, nodes } = fakeHud();
+    hud.setShopHandlers(emptyHandlers());
+    const state = upgradingWell();
+
+    hud.setSelection({ ...wellSelection(state, 0), readOnly: true });
+    expect(nodes['selection-speed-up']!.disabled).toBe(true);
+
+    // Same building, writable session (e.g. a reload after the clock was fixed).
+    hud.setSelection({ ...wellSelection(state, 0), readOnly: false });
+    expect(nodes['selection-speed-up']!.disabled).toBe(false);
+    expect(nodes['selection-cancel-upgrade']!.disabled).toBe(false);
+    expect(nodes['selection-speed-up']!.dataset.buildingId).toBe('3');
+    // The read-only explanation is gone, and nothing still points at it.
+    expect(nodes['selection-speed-up-note']!.hidden).toBe(true);
+    expect(nodes['selection-speed-up']!.attributes['aria-describedby']).toBeUndefined();
+  });
+});
 
 describe('dispatching the in-flight actions', () => {
   it('never routes a cancel or speed-up click to the other actions', () => {

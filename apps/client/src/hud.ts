@@ -179,6 +179,7 @@ export class Hud {
     this.cancelDismissButton?.removeEventListener('click', this.handleCancelDismiss);
     this.cancelConfirmButton?.removeEventListener('click', this.handleCancelConfirm);
     this.cancelUpgradeDialog?.removeEventListener('close', this.handleCancelClosed);
+    this.cancelUpgradeDialog?.removeEventListener('pointerdown', this.handleCancelBackdrop);
     this.closeCancelUpgradeDialog();
   }
 
@@ -225,7 +226,33 @@ export class Hud {
     this.cancelDismissButton?.addEventListener('click', this.handleCancelDismiss);
     this.cancelConfirmButton?.addEventListener('click', this.handleCancelConfirm);
     this.cancelUpgradeDialog?.addEventListener('close', this.handleCancelClosed);
+    this.cancelUpgradeDialog?.addEventListener('pointerdown', this.handleCancelBackdrop);
   }
+
+  /**
+   * Treats a press on the dialog element itself as a backdrop press.
+   *
+   * A `<dialog>` draws its backdrop in the top layer, so the backdrop is not a
+   * node that can be listened to: a press outside the panel is dispatched with
+   * the dialog element as `target` and coordinates outside its content box.
+   * A press on any child (the buttons, the title, the paragraphs) targets that
+   * child, which is how "inside" is distinguished. `pointerdown` is used rather
+   * than `click` so a press that starts outside and releases inside — a drag,
+   * not a dismissal — does not close it.
+   */
+  private readonly handleCancelBackdrop = (event: PointerEvent): void => {
+    if (event.target !== this.cancelUpgradeDialog) return;
+    const dialog = this.cancelUpgradeDialog;
+    if (!dialog) return;
+    const box = dialog.getBoundingClientRect();
+    const inside =
+      event.clientX >= box.left &&
+      event.clientX <= box.right &&
+      event.clientY >= box.top &&
+      event.clientY <= box.bottom;
+    if (inside) return;
+    this.retireCancelUpgradeDialog();
+  };
 
   private readonly handleCancelDismiss = (): void => {
     this.retireCancelUpgradeDialog();
@@ -588,6 +615,15 @@ export class Hud {
       reward?: ResourceAmount;
       /** True when part of that reward is subject to a storage cap. */
       rewardCapped?: boolean;
+      /**
+       * True when the session cannot mutate the village.
+       *
+       * The upgrade panel needs it: an in-flight upgrade can exist in a restored
+       * read-only record, and its controls must not look usable when the
+       * command behind them is forbidden. Passed in rather than read from a
+       * global so the HUD stays a display of what the scene knows.
+       */
+      readOnly?: boolean;
     } | null,
   ): void {
     const panel = this.el('selection-panel');
@@ -658,6 +694,7 @@ export class Hud {
       details.kind === 'building' ? details.upgrade : undefined,
       details.entityId,
       t(`${details.kind}.${details.id}` as TranslationKey),
+      details.readOnly === true,
     );
   }
 
@@ -747,6 +784,7 @@ export class Hud {
     snapshot: BuildingUpgradeSnapshot | undefined,
     buildingId?: number,
     buildingName?: string,
+    readOnly = false,
   ): void {
     const panel = this.el('selection-upgrade');
     const title = this.el('selection-upgrade-title');
@@ -796,6 +834,10 @@ export class Hud {
       });
       stats.textContent = snapshot.target ? this.formatUpgradeStats(snapshot.target) : '';
       status.textContent = t('upgrade.working');
+      if (readOnly) {
+        this.showReadOnlyControls();
+        return;
+      }
       this.setSpeedUpAction(snapshot.speedUp, buildingId, buildingName);
       this.setCancelUpgradeAction(buildingId, buildingName);
       return;
@@ -853,6 +895,47 @@ export class Hud {
       speedUpNote.hidden = true;
       speedUpNote.textContent = '';
     }
+    for (const id of ['selection-speed-up', 'selection-cancel-upgrade']) {
+      this.el(id)?.removeAttribute('aria-describedby');
+    }
+  }
+
+  /**
+   * Shows the in-flight state of a read-only session.
+   *
+   * The upgrade itself stays on screen — the countdown and the target level are
+   * facts about the save, and hiding them would make the village look idle. What
+   * changes is that neither control is offered as usable: both are disabled, and
+   * one sentence under them says why. A disabled control with no explanation is
+   * a dead end, which is why the reason is a visible, `aria-describedby`-linked
+   * paragraph rather than a tooltip.
+   *
+   * This is presentation, never protection. `runVillageAction` refuses the
+   * command in a read-only session regardless of what the DOM shows.
+   */
+  private showReadOnlyControls(): void {
+    const speedUp = this.el('selection-speed-up') as HTMLButtonElement | null;
+    const cancel = this.el('selection-cancel-upgrade') as HTMLButtonElement | null;
+    const note = this.el('selection-speed-up-note');
+    if (!speedUp || !cancel) return;
+
+    // `clearUpgradeActions` hid them; a read-only panel still shows the work,
+    // so the two controls are shown too — visible, and visibly unavailable.
+    speedUp.hidden = false;
+    cancel.hidden = false;
+    speedUp.textContent = t('upgrade.speedUp');
+    speedUp.disabled = true;
+    cancel.disabled = true;
+    // No ids: nothing on screen may name a target the player cannot act on.
+    delete speedUp.dataset.buildingId;
+    delete cancel.dataset.buildingId;
+
+    if (note) {
+      note.hidden = false;
+      note.textContent = t('upgrade.readOnlyControls');
+      speedUp.setAttribute('aria-describedby', 'selection-speed-up-note');
+      cancel.setAttribute('aria-describedby', 'selection-speed-up-note');
+    }
   }
 
   /**
@@ -880,7 +963,10 @@ export class Hud {
     button.dataset.buildingId = String(buildingId);
     button.setAttribute(
       'aria-label',
-      t('upgrade.speedUpNamed', { building: buildingName ?? '', gems: speedUp.costGems }),
+      t(speedUp.costGems === 1 ? 'upgrade.speedUpNamedOneGem' : 'upgrade.speedUpNamed', {
+        building: buildingName ?? '',
+        gems: speedUp.costGems,
+      }),
     );
 
     if (note) {

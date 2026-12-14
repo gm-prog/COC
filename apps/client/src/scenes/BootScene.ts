@@ -865,6 +865,9 @@ export class BootScene extends Phaser.Scene {
           entity.instance.id,
           this.getNow(),
         ),
+        // The panel must know the session cannot act, or a restored read-only
+        // record with work in flight would show controls that cannot succeed.
+        readOnly: this.readOnly,
         ...(level?.produces
           ? {
               collection: {
@@ -1111,10 +1114,17 @@ export class BootScene extends Phaser.Scene {
    */
   private speedUpBuildingUpgrade(buildingId: number): void {
     const now = this.getNow();
-    const buildingType = this.playerState.buildings.find((b) => b.id === buildingId)?.type ?? '';
-    const buildingName = t(('building.' + buildingType) as TranslationKey);
+    const buildingName = this.buildingName(buildingId);
+
+    // Reconcile first, so the panel's price and the simulation agree.
+    const ca = this.reconcileForAction(now);
+    if (this.finishedIn(ca, buildingId)) {
+      this.announceNaturalCompletion(buildingId, ca.completedFrom(buildingId) ?? 0);
+      return;
+    }
+
     const result = runVillageAction(
-      this.playerState,
+      ca.state,
       {
         id: 'speed-up-' + now + '-' + buildingId,
         type: 'SpeedUp',
@@ -1163,8 +1173,18 @@ export class BootScene extends Phaser.Scene {
       return;
     }
 
-    const preview = getUpgradeCancel(this.playerState, GAME_CONFIG, buildingId);
-    const building = this.playerState.buildings.find((candidate) => candidate.id === buildingId);
+    // Reconcile before describing the consequences. A preview built from a
+    // stale state could promise a level that has already changed, or offer to
+    // cancel work that has already finished.
+    const now = this.getNow();
+    const ca = this.reconcileForAction(now);
+    if (this.finishedIn(ca, buildingId)) {
+      this.announceNaturalCompletion(buildingId, ca.completedFrom(buildingId) ?? 0);
+      return;
+    }
+
+    const preview = getUpgradeCancel(ca.state, GAME_CONFIG, buildingId);
+    const building = ca.state.buildings.find((candidate) => candidate.id === buildingId);
     if (preview.kind === 'none' || !building) {
       // The work finished (or the building went away) between the panel's last
       // tick and this press. Refresh so the panel stops offering a dead action.
@@ -1190,10 +1210,21 @@ export class BootScene extends Phaser.Scene {
    */
   private cancelBuildingUpgrade(buildingId: number): void {
     const now = this.getNow();
-    const building = this.playerState.buildings.find((candidate) => candidate.id === buildingId);
-    const buildingName = t(('building.' + (building?.type ?? '')) as TranslationKey);
+    const buildingName = this.buildingName(buildingId);
+
+    // The dialog may have been opened before the deadline and confirmed after
+    // it. A dialog still being open is not evidence that the work is still
+    // running, so this re-asks the state at the moment of confirmation. Natural
+    // completion wins: a finished upgrade is never cancelled, and a finished
+    // level-0 construction is never removed.
+    const ca = this.reconcileForAction(now);
+    if (this.finishedIn(ca, buildingId)) {
+      this.announceNaturalCompletion(buildingId, ca.completedFrom(buildingId) ?? 0);
+      return;
+    }
+
     const result = runVillageAction(
-      this.playerState,
+      ca.state,
       {
         id: 'cancel-upgrade-' + now + '-' + buildingId,
         type: 'CancelUpgrade',
@@ -1238,12 +1269,103 @@ export class BootScene extends Phaser.Scene {
   }
 
   /**
+   * Brings the village up to the action's timestamp before the action runs.
+   *
+   * This is the "natural completion wins" rule. The once-a-second HUD tick is a
+   * display convenience; it must never be what decides whether a building is
+   * still upgrading. Every action therefore reconciles through the same
+   * `catchUp` the tick uses, at the same clamped `getNow()` instant, before it
+   * asks the simulation anything.
+   *
+   * Reconciliation is a *state change* the player could not see yet: work that
+   * finished in the gap has to become visible, and it has to be saved, exactly
+   * as the tick would have done a fraction of a second later. The returned
+   * state is adopted here (and persisted when completions produced events) so a
+   * caller cannot forget to. When nothing was due, this is the identity: the
+   * same state object, no write, no redraw.
+   *
+   * A failed `catchUp` (time went backwards, which `getNow()` already clamps
+   * away) leaves the state untouched and reports "nothing completed", so the
+   * command that follows is still refused by its own time guard rather than by
+   * this helper.
+   */
+  private reconcileForAction(now: number): {
+    state: PlayerState;
+    /**
+     * The level this building was at when its upgrade finished at or before
+     * `now`, or `undefined` when its work is still running. `0` distinguishes a
+     * finished construction from a finished upgrade.
+     */
+    completedFrom: (buildingId: number) => number | undefined;
+  } {
+    const nothing = () => undefined;
+
+    // No window, no work. This is the read-only case (`getNow` clamps to the
+    // saved watermark) and the same-instant case: nothing can have completed, so
+    // the state is not touched at all rather than cloned and re-adopted.
+    if (now <= this.playerState.lastSyncAt) {
+      return { state: this.playerState, completedFrom: nothing };
+    }
+
+    const caught = catchUp(this.playerState, now, GAME_CONFIG);
+    if (!caught.ok) return { state: this.playerState, completedFrom: nothing };
+
+    const completed = new Map<number, number>();
+    for (const event of caught.events) {
+      if (event.type === 'UpgradeFinished') completed.set(event.buildingId, event.fromLevel);
+    }
+
+    this.playerState = caught.state;
+    if (caught.events.length > 0) {
+      // Same rule as the tick: completions are worth writing, pure accrual is
+      // not (`lastAccruedAt` reproduces it after a reload).
+      this.persist();
+      this.drawVillageEntities();
+      this.hud.setShopCatalog(listBuildingShopItems(this.playerState, GAME_CONFIG));
+    }
+    this.hud.setVillageSnapshot(buildVillageHudSnapshot(this.playerState, GAME_CONFIG, now));
+    this.refreshSelectionAfterCatchUp();
+
+    return { state: this.playerState, completedFrom: (id) => completed.get(id) };
+  }
+
+  /** True when the reconciliation just finished this building's work. */
+  private finishedIn(
+    ca: { completedFrom: (buildingId: number) => number | undefined },
+    buildingId: number,
+  ): boolean {
+    return ca.completedFrom(buildingId) !== undefined;
+  }
+
+  /** Translated name of a building, for hints and confirmations. */
+  private buildingName(buildingId: number): string {
+    const type = this.playerState.buildings.find((b) => b.id === buildingId)?.type ?? '';
+    return t(('building.' + type) as TranslationKey);
+  }
+
+  /**
+   * Reports work that finished before the player's action could run, and leaves
+   * the rest of the screen agreeing with it.
+   *
+   * Reached only after {@link reconcileForAction} has already adopted, saved and
+   * re-rendered the completion; this adds the sentence that explains why the
+   * action the player just pressed did nothing.
+   */
+  private announceNaturalCompletion(buildingId: number, fromLevel: number): void {
+    this.hud.setHint(
+      fromLevel === 0 ? 'upgrade.completedNaturallyConstruction' : 'upgrade.completedNaturally',
+      { building: this.buildingName(buildingId) },
+    );
+  }
+
+  /**
    * Refreshes what the screen shows after a command was refused.
    *
-   * Nothing is adopted and nothing is persisted — a refusal changed no state,
-   * so writing would be a lie about what happened. The panel and the builder
-   * HUD are rebuilt from the *existing* state at `now`, which is what clears a
-   * stale price or a button for work that already finished.
+   * `reconciled` says whether {@link reconcileForAction} already adopted a
+   * catch-up for this press. When it did, that work is real and may include
+   * completions — so the caller adopts it exactly as the tick would have. When
+   * it did not, nothing changed and nothing is written: a refusal on an
+   * unchanged village must not schedule a save.
    */
   private reportActionRefusal(now: number): void {
     this.refreshSelectionAfterCatchUp();

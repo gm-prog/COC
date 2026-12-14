@@ -144,7 +144,7 @@ test('1. an upgrade can be sped up, and the gem cost, level and builders all fol
   const speedUp = page.getByTestId('selection-speed-up');
   await expect(speedUp).toHaveText('Speed Up · 1 gem');
   await expect(speedUp).toBeEnabled();
-  await expect(speedUp).toHaveAccessibleName('Speed up the upgrade of Essence Well for 1 gems');
+  await expect(speedUp).toHaveAccessibleName('Speed up the upgrade of Essence Well for 1 gem');
   await expect(page.getByTestId('selection-speed-up-note')).toBeHidden();
   // The countdown is live and derived from the same snapshot.
   await advance(page, 10_000);
@@ -398,74 +398,7 @@ test('4. an unaffordable Speed Up is unavailable and says exactly what is missin
   browserErrors.expectNone('the unaffordable Speed Up journey');
 });
 
-test('5. a read-only session offers neither control and writes nothing', async ({ page }) => {
-  const browserErrors = collectBrowserErrors(page);
-
-  await page.clock.install({ time: START_TIME });
-  await page.goto('/');
-  await expect(page.locator('#game canvas')).toBeVisible();
-  await freezeClock(page);
-
-  // Make the save's watermark an hour ahead of the device clock: a real record
-  // this session must not mutate (the same `clock_behind` path a slow device
-  // takes, and the same one the obstacle-removal suite uses).
-  await page.clock.runFor(SAVE_DEBOUNCE_MS);
-  await expect(page.getByTestId('save-status')).toHaveAttribute('data-save-state', 'saved');
-  const revisionBefore = await storedRevision(page);
-  await page.evaluate(async () => {
-    const database = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open('emberhold');
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const tx = database.transaction('village', 'readwrite');
-        const store = tx.objectStore('village');
-        const get = store.get('current');
-        get.onsuccess = () => {
-          const record = get.result as { state: { lastSyncAt: number } };
-          record.state.lastSyncAt = Date.now() + 3_600_000;
-          store.put(record, 'current');
-        };
-        get.onerror = () => reject(get.error);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error);
-      });
-    } finally {
-      database.close();
-    }
-  });
-  await page.reload();
-  await expect(page.locator('#game canvas')).toBeVisible();
-  await expect(page.getByTestId('save-status')).toHaveAttribute('data-save-state', 'clock_behind');
-
-  // Viewing is allowed: the building can be selected and inspected.
-  await selectBuilding(page, WELL_TILE, 'Essence Well');
-  await expect(page.locator('#selection-upgrade-title')).toHaveText('Next: level 2');
-
-  // Starting an upgrade is refused at the command pipeline, and says why.
-  await page.getByTestId('selection-panel').getByRole('button', { name: 'Upgrade' }).click();
-  await expect(page.getByTestId('hint')).toHaveText(
-    "Read-only: correct this device's clock, then reload, to keep playing.",
-  );
-  await expect(page.getByTestId('selection-speed-up')).toBeHidden();
-  await expect(page.getByTestId('selection-cancel-upgrade')).toBeHidden();
-  await expect(page.locator('#resource-essence-value')).toHaveText('1000 / 1000');
-  await expect(page.locator('#builders-count')).toHaveText('2 / 2 available');
-
-  // Nothing was written, and a reload shows the untouched village.
-  expect(await storedRevision(page)).toBe(revisionBefore);
-  await page.reload();
-  await expect(page.locator('#game canvas')).toBeVisible();
-  await expect(page.getByTestId('save-status')).toHaveAttribute('data-save-state', 'clock_behind');
-  await expect(page.locator('#resource-essence-value')).toHaveText('1000 / 1000');
-
-  browserErrors.expectNone('the read-only upgrade attempt');
-});
-
-test('6. dismissing the confirmation leaves the upgrade running and writes nothing', async ({
+test('5. dismissing the confirmation by button, Escape or backdrop leaves the upgrade running and writes nothing', async ({
   page,
 }) => {
   const browserErrors = collectBrowserErrors(page);
@@ -514,4 +447,254 @@ test('6. dismissing the confirmation leaves the upgrade running and writes nothi
   await expect(page.locator('#selection-speed-up')).toBeHidden();
 
   browserErrors.expectNone('the dismissed confirmation journey');
+});
+
+test('6. a read-only session keeps a real in-flight upgrade visible, offers no action, and writes nothing', async ({
+  page,
+}) => {
+  const browserErrors = collectBrowserErrors(page);
+
+  await page.clock.install({ time: START_TIME });
+  await page.goto('/');
+  await expect(page.locator('#game canvas')).toBeVisible();
+  await expect(page.locator('#resource-gems-value')).toHaveText('50');
+  await freezeClock(page);
+  await page.clock.runFor(SAVE_DEBOUNCE_MS);
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-save-state', 'saved');
+
+  // 1. Start a *real* upgrade through the UI, so the record contains whatever a
+  //    genuine session writes — not a fixture this test invented.
+  await selectBuilding(page, WELL_TILE, 'Essence Well');
+  await startUpgrade(page);
+  await page.clock.runFor(SAVE_DEBOUNCE_MS);
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-save-state', 'saved');
+
+  const committed = await storedRecord(page);
+  if (!committed) throw new Error('the upgrade was never committed');
+  expect(committed.revision).toBeGreaterThan(0);
+  const revisionBefore = committed.revision ?? -1;
+
+  // 2. Prove the saved record really holds the work in flight before crafting
+  //    the clock: this is the village below, not a hypothetical.
+  const savedWell = await page.evaluate(async () => {
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('emberhold');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise<{
+        lastSyncAt: number;
+        upgrade?: { toLevel: number; finishAt: number };
+        builders: number;
+      }>((resolve, reject) => {
+        const request = database
+          .transaction('village', 'readonly')
+          .objectStore('village')
+          .get('current');
+        request.onsuccess = () => {
+          const state = (
+            request.result as {
+              state: {
+                lastSyncAt: number;
+                buildings: { id: number; upgrade?: { toLevel: number; finishAt: number } }[];
+                builders: { busy: unknown[] };
+              };
+            }
+          ).state;
+          const well = state.buildings.find((building) => building.id === 3);
+          resolve({
+            lastSyncAt: state.lastSyncAt,
+            upgrade: well?.upgrade,
+            builders: state.builders.busy.length,
+          });
+        };
+        request.onerror = () => reject(request.error);
+      });
+    } finally {
+      database.close();
+    }
+  });
+  expect(savedWell.upgrade?.toLevel).toBe(2);
+  expect(savedWell.builders).toBe(1);
+  // 32 s of work, still entirely in the future of the saved watermark.
+  expect(savedWell.upgrade!.finishAt).toBeGreaterThan(savedWell.lastSyncAt);
+
+  // 3. Craft the `clock_behind` record the way a slow device produces it: the
+  //    watermark and the in-flight timer both move an hour ahead of the device
+  //    clock, so the upgrade is still running at the watermark and remains due.
+  //    The device clock (START_TIME + ~4 s) stays behind both.
+  await page.evaluate(async () => {
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('emberhold');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = database.transaction('village', 'readwrite');
+        const store = tx.objectStore('village');
+        const get = store.get('current');
+        get.onsuccess = () => {
+          const record = get.result as {
+            state: {
+              lastSyncAt: number;
+              buildings: { id: number; upgrade?: { finishAt: number } }[];
+              builders: { busy: { buildingId: number; finishAt: number }[] };
+            };
+          };
+          const well = record.state.buildings.find((building) => building.id === 3);
+          if (!well?.upgrade) throw new Error('the saved record has no active upgrade');
+          const watermark = record.state.lastSyncAt + 3_600_000;
+          const finishAt = watermark + 60_000;
+          record.state.lastSyncAt = watermark;
+          well.upgrade.finishAt = finishAt;
+          for (const job of record.state.builders.busy) {
+            if (job.buildingId === 3) job.finishAt = finishAt;
+          }
+          store.put(record, 'current');
+        };
+        get.onerror = () => reject(get.error);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+    } finally {
+      database.close();
+    }
+  });
+
+  await page.reload();
+  await expect(page.locator('#game canvas')).toBeVisible();
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-save-state', 'clock_behind');
+
+  // 4. The real restored village, not the fallback: the upgrade paid on disk
+  //    (230 Essence), the builder is still reserved, and the panel can see it.
+  await expect(page.locator('#resource-essence-value')).toHaveText('770 / 1000');
+  await expect(page.locator('#builders-count')).toHaveText('1 / 2 available');
+  await selectBuilding(page, WELL_TILE, 'Essence Well');
+  await expect(page.locator('#selection-meta')).toHaveText('Level 1 · Tile 23, 17');
+  await expect(page.locator('#selection-upgrade-title')).toContainText('Upgrading to level 2');
+  await expect(page.locator('#builder-countdowns')).toContainText('Essence Well');
+
+  // 5. The controls are present — the facts are not hidden — but neither is
+  //    usable, and the reason is part of what the player (and a screen reader)
+  //    is told.
+  const speedUp = page.getByTestId('selection-speed-up');
+  const cancel = page.getByTestId('selection-cancel-upgrade');
+  const note = page.getByTestId('selection-speed-up-note');
+  await expect(speedUp).toBeVisible();
+  await expect(cancel).toBeVisible();
+  await expect(speedUp).toBeDisabled();
+  await expect(cancel).toBeDisabled();
+  await expect(note).toBeVisible();
+  await expect(note).toHaveText(/Read-only session/);
+  await expect(note).toContainText('unavailable');
+  await expect(speedUp).toHaveAccessibleDescription(/Read-only session/);
+  await expect(cancel).toHaveAccessibleDescription(/Read-only session/);
+
+  // 6. Nothing can be dispatched: clicking either control leaves the village
+  //    and the dialog exactly as they were.
+  await speedUp.click({ force: true });
+  await cancel.click({ force: true });
+  await expect(page.getByTestId('cancel-upgrade-dialog')).toBeHidden();
+  await expect(page.locator('#resource-gems-value')).toHaveText('50');
+  await expect(page.locator('#builders-count')).toHaveText('1 / 2 available');
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-save-state', 'clock_behind');
+
+  // 7. The stored record is byte-for-byte the one this test wrote: the
+  //    revision never moved, and the upgrade is still there.
+  const after = await storedRecord(page);
+  expect(after?.revision).toBe(revisionBefore);
+  const afterWell = await page.evaluate(async () => {
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('emberhold');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise<{ lastSyncAt: number; upgrade?: { finishAt: number } }>(
+        (resolve, reject) => {
+          const request = database
+            .transaction('village', 'readonly')
+            .objectStore('village')
+            .get('current');
+          request.onsuccess = () => {
+            const state = (
+              request.result as {
+                state: {
+                  lastSyncAt: number;
+                  buildings: { id: number; upgrade?: { finishAt: number } }[];
+                };
+              }
+            ).state;
+            resolve({
+              lastSyncAt: state.lastSyncAt,
+              upgrade: state.buildings.find((building) => building.id === 3)?.upgrade,
+            });
+          };
+          request.onerror = () => reject(request.error);
+        },
+      );
+    } finally {
+      database.close();
+    }
+  });
+  expect(afterWell.lastSyncAt).toBe(savedWell.lastSyncAt + 3_600_000);
+  expect(afterWell.upgrade).toBeDefined();
+
+  browserErrors.expectNone('the read-only session with an upgrade in flight');
+});
+
+test('7. a backdrop press dismisses the confirmation without changing anything', async ({
+  page,
+}) => {
+  const browserErrors = collectBrowserErrors(page);
+
+  await page.clock.install({ time: START_TIME });
+  await page.goto('/');
+  await expect(page.locator('#game canvas')).toBeVisible();
+  await freezeClock(page);
+  await page.clock.runFor(SAVE_DEBOUNCE_MS);
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-save-state', 'saved');
+
+  await selectBuilding(page, MINE_TILE, 'Gold Mine');
+  await startUpgrade(page);
+  await page.clock.runFor(SAVE_DEBOUNCE_MS);
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-save-state', 'saved');
+  const revisionAfterUpgrade = await storedRevision(page);
+
+  const dialog = page.getByTestId('cancel-upgrade-dialog');
+  const cancelButton = page.getByTestId('selection-cancel-upgrade');
+
+  // 1. Pressing inside the dialog is not a dismissal: a click on the body text
+  //    leaves it open, because the backdrop is only *outside* the panel.
+  await cancelButton.click();
+  await expect(dialog).toBeVisible();
+  await page.locator('#cancel-upgrade-consequence').click();
+  await expect(dialog).toBeVisible();
+
+  // 2. Pressing the backdrop — a point outside the panel's box — dismisses it.
+  const box = await dialog.boundingBox();
+  if (!box) throw new Error('the dialog has no box');
+  const backdropPoint = { x: 8, y: 8 };
+  expect(backdropPoint.x < box.x || backdropPoint.y < box.y).toBe(true);
+  await page.mouse.click(backdropPoint.x, backdropPoint.y);
+  await expect(dialog).toBeHidden();
+
+  // 3. Dismissal dispatched nothing and wrote nothing, and the id is retired so
+  //    a later confirm — if one could be pressed — could not name the building.
+  await expect(cancelButton).not.toHaveAttribute('data-building-id', /./);
+  await expect(page.locator('#selection-upgrade-title')).toContainText('Upgrading to level');
+  await expect(page.locator('#resource-gold-value')).toHaveText('770 / 1000');
+  await expect(page.locator('#builders-count')).toHaveText('1 / 2 available');
+  await page.clock.runFor(SAVE_DEBOUNCE_MS);
+  expect(await storedRevision(page)).toBe(revisionAfterUpgrade);
+
+  // 4. The upgrade was never touched: it still finishes on its own.
+  await advance(page, UPGRADE_MS + 1_000);
+  await expect(page.locator('#selection-meta')).toHaveText('Level 2 · Tile 14, 17');
+  await expect(page.locator('#builders-count')).toHaveText('2 / 2 available');
+
+  browserErrors.expectNone('the backdrop-dismissed confirmation');
 });
