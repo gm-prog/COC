@@ -48,6 +48,7 @@ import {
 } from '../villageWallPlacement';
 import { listBuildingShopItems } from '../villageShop';
 import { getBuildingUpgradeSnapshot } from '../villageUpgrade';
+import { getUpgradeCancel } from '../villageUpgradeControls';
 import { readOnlyHintFor, saveIndicatorForProblem } from '../hud';
 import { isReadOnlyVillage, runVillageAction } from '../villageActions';
 import type { VillageAutosave } from '../persistence/autosave';
@@ -261,6 +262,9 @@ export class BootScene extends Phaser.Scene {
       onStartUpgrade: (buildingId) => this.startBuildingUpgrade(buildingId),
       onMoveBuilding: (buildingId) => this.beginMove(buildingId),
       onRemoveObstacle: (obstacleId) => this.removeObstacle(obstacleId),
+      onSpeedUp: (buildingId) => this.speedUpBuildingUpgrade(buildingId),
+      onOpenCancelUpgrade: (buildingId) => this.openCancelUpgrade(buildingId),
+      onCancelUpgrade: (buildingId) => this.cancelBuildingUpgrade(buildingId),
     });
 
     this.world = this.add.container(0, 0);
@@ -1085,6 +1089,157 @@ export class BootScene extends Phaser.Scene {
     );
     this.hud.setShopCatalog(listBuildingShopItems(this.playerState, GAME_CONFIG));
     this.refreshSelectionAfterCatchUp();
+  }
+
+  /**
+   * Finishes an upgrade immediately, at the price the simulation quotes.
+   *
+   * The panel's number is a preview. The `SpeedUp` command recomputes it from
+   * the state it is handed and from `now`, so a price that moved between the
+   * last tick and this click is charged correctly, and a player who can no
+   * longer afford it gets a refusal instead of a free upgrade. On success the
+   * returned state is adopted wholesale: level, gems, builder and Keep level all
+   * come from the command, never from the button.
+   */
+  private speedUpBuildingUpgrade(buildingId: number): void {
+    const now = this.getNow();
+    const buildingType = this.playerState.buildings.find((b) => b.id === buildingId)?.type ?? '';
+    const buildingName = t(('building.' + buildingType) as TranslationKey);
+    const result = runVillageAction(
+      this.playerState,
+      {
+        id: 'speed-up-' + now + '-' + buildingId,
+        type: 'SpeedUp',
+        payload: { buildingId },
+      },
+      { config: GAME_CONFIG, now, readOnly: this.readOnly },
+    );
+
+    if (!result.ok) {
+      this.reportActionRefusal(now);
+      this.hud.setHint(
+        result.reason === 'read_only' ? this.readOnlyHintKey : 'upgrade.speedUpRejected',
+        result.reason === 'read_only' ? {} : { reason: result.error.message },
+      );
+      return;
+    }
+
+    // The gems the command actually charged, not the button's preview. Reading
+    // it from the event keeps the feedback honest even if the price changed.
+    const spent = result.events.find(
+      (event): event is Extract<typeof event, { type: 'SpeedUpUsed' }> =>
+        event.type === 'SpeedUpUsed',
+    );
+    this.adoptActionState(result.state, now);
+    this.hud.setHint(spent?.gemsSpent === 1 ? 'upgrade.speedUpHintOneGem' : 'upgrade.speedUpHint', {
+      gems: spent?.gemsSpent ?? 0,
+      building: buildingName,
+    });
+  }
+
+  /**
+   * Opens the confirmation for cancelling; the HUD's own confirm button runs
+   * the command through {@link cancelBuildingUpgrade}.
+   *
+   * Looking at the consequences is free: nothing here mutates, persists, or
+   * even reads past the building. It is the same preview the dialog prints, so
+   * the sentence on screen and the command that follows cannot disagree about
+   * which kind of cancellation this is.
+   */
+  private openCancelUpgrade(buildingId: number): void {
+    // Deciding to look at a confirmation is not a mutation, but on a read-only
+    // session the confirm could never succeed. Say why instead of opening a
+    // dialog whose only possible outcome is a refusal.
+    if (this.readOnly) {
+      this.hud.setHint(this.readOnlyHintKey);
+      return;
+    }
+
+    const preview = getUpgradeCancel(this.playerState, GAME_CONFIG, buildingId);
+    const building = this.playerState.buildings.find((candidate) => candidate.id === buildingId);
+    if (preview.kind === 'none' || !building) {
+      // The work finished (or the building went away) between the panel's last
+      // tick and this press. Refresh so the panel stops offering a dead action.
+      this.refreshSelectionAfterCatchUp();
+      return;
+    }
+
+    this.hud.openCancelUpgradeDialog(
+      buildingId,
+      t(('building.' + building.type) as TranslationKey),
+      preview,
+    );
+  }
+
+  /**
+   * Runs the single `CancelUpgrade` the confirmation authorised.
+   *
+   * As with StartUpgrade, the simulation decides what cancelling means: it
+   * drops the builder reservation, returns the configured refund, and removes a
+   * level-0 construction outright. The scene adopts that result and then makes
+   * the screen agree with it — including clearing the selection when the
+   * selected building no longer exists.
+   */
+  private cancelBuildingUpgrade(buildingId: number): void {
+    const now = this.getNow();
+    const building = this.playerState.buildings.find((candidate) => candidate.id === buildingId);
+    const buildingName = t(('building.' + (building?.type ?? '')) as TranslationKey);
+    const result = runVillageAction(
+      this.playerState,
+      {
+        id: 'cancel-upgrade-' + now + '-' + buildingId,
+        type: 'CancelUpgrade',
+        payload: { buildingId },
+      },
+      { config: GAME_CONFIG, now, readOnly: this.readOnly },
+    );
+
+    if (!result.ok) {
+      this.reportActionRefusal(now);
+      this.hud.setHint(
+        result.reason === 'read_only' ? this.readOnlyHintKey : 'upgrade.cancelRejected',
+        result.reason === 'read_only' ? {} : { reason: result.error.message },
+      );
+      return;
+    }
+
+    const removed = result.events.some(
+      (event) => event.type === 'BuildingRemoved' && event.buildingId === buildingId,
+    );
+    this.adoptActionState(result.state, now);
+    this.hud.setHint(removed ? 'upgrade.cancelHintRemoved' : 'upgrade.cancelHint', {
+      building: buildingName,
+    });
+  }
+
+  /**
+   * Adopts a command's state and brings every dependent view back in sync.
+   *
+   * One path for Speed Up and Cancel so neither can forget a step: the state is
+   * authoritative, the save is scheduled by the same debounced autosave as any
+   * other change, and the builders, shop and selection panel are rebuilt from
+   * the new state rather than patched by hand.
+   */
+  private adoptActionState(state: PlayerState, now: number): void {
+    this.playerState = state;
+    this.persist();
+    this.hud.setVillageSnapshot(buildVillageHudSnapshot(this.playerState, GAME_CONFIG, now));
+    this.hud.setShopCatalog(listBuildingShopItems(this.playerState, GAME_CONFIG));
+    this.drawVillageEntities();
+    this.refreshSelectionAfterCatchUp();
+  }
+
+  /**
+   * Refreshes what the screen shows after a command was refused.
+   *
+   * Nothing is adopted and nothing is persisted — a refusal changed no state,
+   * so writing would be a lie about what happened. The panel and the builder
+   * HUD are rebuilt from the *existing* state at `now`, which is what clears a
+   * stale price or a button for work that already finished.
+   */
+  private reportActionRefusal(now: number): void {
+    this.refreshSelectionAfterCatchUp();
+    this.hud.setVillageSnapshot(buildVillageHudSnapshot(this.playerState, GAME_CONFIG, now));
   }
 
   private beginPlacement(buildingType: string): void {
