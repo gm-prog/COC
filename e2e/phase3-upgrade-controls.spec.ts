@@ -382,9 +382,16 @@ test('4. an unaffordable Speed Up is unavailable and says exactly what is missin
     'This Speed Up needs 1 gem; you have 0.',
   );
 
-  // It stays that way across refreshes, and the work is untouched.
-  await advance(page, 60_000);
+  // It stays that way across refreshes while the work runs, and the work is
+  // untouched. The advance stays inside the 32 s upgrade on purpose: a longer
+  // one would finish it, and a finished upgrade has no Speed Up to be poor for.
+  const beforeTick = await page.locator('#selection-upgrade-cost').textContent();
+  await advance(page, 10_000);
+  await expect(page.locator('#selection-upgrade-cost')).not.toHaveText(beforeTick ?? '');
   await expect(speedUp).toBeDisabled();
+  await expect(page.getByTestId('selection-speed-up-note')).toHaveText(
+    'This Speed Up needs 1 gem; you have 0.',
+  );
   await expect(page.locator('#resource-gems-value')).toHaveText('0');
   await expect(page.locator('#builders-count')).toHaveText('1 / 2 available');
 
