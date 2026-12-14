@@ -13,6 +13,7 @@
 // on sim-core), and this is a dev script, not shipped code.
 import buildings from '../../game-data/data/buildings.json' with { type: 'json' };
 import economy from '../../game-data/data/economy.json' with { type: 'json' };
+import limits from '../../game-data/data/limits.json' with { type: 'json' };
 import obstacles from '../../game-data/data/obstacles.json' with { type: 'json' };
 import starter from '../../game-data/data/starter.json' with { type: 'json' };
 import { applyCommand, type GameCommand } from '../src/commands/index.js';
@@ -22,7 +23,18 @@ import { hashState } from '../src/serialize/index.js';
 import { clonePlayerState, createNewPlayerState, type PlayerState } from '../src/state/index.js';
 import { loadGameConfig } from '../src/validate/index.js';
 
-const config = loadGameConfig({ version: '1.0.0', buildings, obstacles, economy, starter });
+// Every section `GameConfigSchema` requires, taken from the same balance tables
+// the game ships: the benchmark must exercise the real configuration contract,
+// so a data change that invalidates it fails here too rather than being papered
+// over with benchmark-local values.
+const config = loadGameConfig({
+  version: '1.0.0',
+  buildings,
+  obstacles,
+  economy,
+  starter,
+  limits,
+});
 
 function timed(label: string, run: () => void): void {
   const start = process.hrtime.bigint();
