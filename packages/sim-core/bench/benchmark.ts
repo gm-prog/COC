@@ -78,9 +78,14 @@ type DistributiveOmit<T, K extends keyof never> = T extends unknown ? Omit<T, K>
 // spaced far enough apart for the previous one to have finished.
 const STEP_MS = 60_000;
 
+// The second construction is an `essence_well` rather than a third `gold_mine`:
+// the starter already holds one Gold Mine and Keep 1 permits two, so a third
+// placement was refused with `building_limit_reached`. Both are 3x3 economy
+// buildings with the same builder and time cost, so the workload is unchanged
+// in shape — it just uses a building the real limits allow.
 const commands: readonly DistributiveOmit<GameCommand, 'id'>[] = [
   { type: 'PlaceBuilding', payload: { buildingType: 'gold_mine', x: 26, y: 17 } },
-  { type: 'PlaceBuilding', payload: { buildingType: 'gold_mine', x: 30, y: 17 } },
+  { type: 'PlaceBuilding', payload: { buildingType: 'essence_well', x: 30, y: 17 } },
   { type: 'RemoveObstacle', payload: { obstacleId: 4 } },
   { type: 'MoveBuilding', payload: { buildingId: 2, x: 34, y: 34 } },
   { type: 'CollectResource', payload: { buildingId: 2 } },
