@@ -4,6 +4,7 @@ import {
   type PlayerState,
   type ResourceId,
 } from '@coc/sim-core';
+import { workProgressFor, type WorkProgress } from './villageProgress';
 
 const RESOURCE_ORDER: readonly ResourceId[] = ['gold', 'essence', 'shards', 'gems'];
 
@@ -18,6 +19,7 @@ export interface BusyBuilderSnapshot {
   buildingId: number;
   buildingType: string;
   remainingMs: number;
+  progress: WorkProgress | null;
 }
 
 export interface VillageHudSnapshot {
@@ -51,13 +53,17 @@ export function buildVillageHudSnapshot(
 
   const busy = [...state.builders.busy]
     .sort((a, b) => a.finishAt - b.finishAt || a.buildingId - b.buildingId)
-    .map((assignment): BusyBuilderSnapshot => ({
-      buildingId: assignment.buildingId,
-      buildingType:
-        state.buildings.find((building) => building.id === assignment.buildingId)?.type ??
-        'unknown_building',
-      remainingMs: Math.max(0, assignment.finishAt - now),
-    }));
+    .map((assignment): BusyBuilderSnapshot => {
+      const building = state.buildings.find((entry) => entry.id === assignment.buildingId);
+      return {
+        buildingId: assignment.buildingId,
+        buildingType: building?.type ?? 'unknown_building',
+        remainingMs: Math.max(0, assignment.finishAt - now),
+        progress: building
+          ? workProgressFor(building, config, assignment.toLevel, assignment.finishAt, now)
+          : null,
+      };
+    });
 
   return {
     resources,

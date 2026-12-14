@@ -19,6 +19,13 @@
         screen-reader accessible.
       -->
       <div id="hud" class="hud" role="group" aria-label="Emberhold game HUD">
+        <div
+          class="completion-notices"
+          id="completion-notices"
+          role="region"
+          aria-live="polite"
+          aria-relevant="additions"
+        ></div>
         <div class="hud__row hud__row--top">
           <span class="hud__badge" id="hud-title">EMBERHOLD</span>
           <button
@@ -163,6 +170,7 @@
           <section class="selection-upgrade" id="selection-upgrade" hidden>
             <h3 class="selection-upgrade__title" id="selection-upgrade-title"></h3>
             <p class="selection-upgrade__cost" id="selection-upgrade-cost"></p>
+            <div id="selection-work-progress" class="selection-work-progress" hidden></div>
             <p class="selection-upgrade__stats" id="selection-upgrade-stats"></p>
             <p class="selection-upgrade__status" id="selection-upgrade-status"></p>
             <button

@@ -255,6 +255,11 @@ export class VillageAutosave {
 
   private ensureLoop(): Promise<void> {
     if (this.loop) return this.loop;
+    // An empty loop would run its finally before the assignment below,
+    // leaving a resolved promise that future saves would incorrectly join.
+    if (this.pending === undefined || this.disposed || this.conflict !== undefined) {
+      return Promise.resolve();
+    }
 
     this.loop = (async () => {
       try {

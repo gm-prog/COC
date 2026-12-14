@@ -41,6 +41,12 @@
   "builders.availableIcon": "Builder {number} available",
   "builders.busyIcon": "Builder {number} working",
   "builders.busyItem": "{building} · {remaining}",
+  "builders.busyItemProgress": "{building} · {kind} · {percent}% · {remaining}",
+  "builders.progressMeta": "{kind} · {percent}%",
+  "builders.kindConstruction": "Under construction",
+  "builders.kindUpgrade": "Upgrading",
+  "builders.progressConstruction": "{building} construction progress",
+  "builders.progressUpgrade": "{building} upgrade progress",
   "builders.unknownBuilding": "Building",
   "app.hudAriaLabel": "Emberhold game HUD",
   "save.saving": "Saving…",
@@ -157,5 +163,10 @@
   "upgrade.readOnlyControls": "Read-only session: Speed Up and Cancel Upgrade are unavailable until this device's clock is corrected and the game is reloaded.",
   "upgrade.readOnlyControlsConflict": "Read-only session: another tab saved a newer village, so Speed Up and Cancel Upgrade are unavailable until this page is reloaded from that save.",
   "upgrade.completedNaturally": "{building} finished upgrading while you were looking at it.",
-  "upgrade.completedNaturallyConstruction": "{building} finished building while you were looking at it."
+  "upgrade.completedNaturallyConstruction": "{building} finished building while you were looking at it.",
+  "completion.region": "Notifications",
+  "completion.construction": "Construction complete: {building} is now level {level}.",
+  "completion.upgrade": "Upgrade complete: {building} is now level {level}.",
+  "completion.dismiss": "×",
+  "completion.dismissNamed": "Dismiss notification: {message}"
 }

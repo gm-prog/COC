@@ -28,24 +28,15 @@ The goal is not to imitate a large studio's process. Keep only the lightweight h
 
 ## Repository baseline and current task
 
-_Updated 21 October 2026. This section previously described the pre-Phase-3 housekeeping; that
-work is finished and is summarised here rather than repeated._
+- `main` is the stable baseline. Keep `PROGRESS.md`, `README.md` and this playbook in sync
+  with the work they describe, and use short-lived feature branches with CI on each PR.
 
-- The Phase 1 + Phase 2 baseline, and every Phase 3 slice since, is merged into `main`
-  (PRs #1–#9 at the time of writing). `main` is the stable source of truth; PR #1 was merged
-  from the old `arena/` branch, so no long-lived branch carries unmerged work.
-- `PROGRESS.md`, `README.md` and this playbook are the living status; they are updated in the
-  same PR as the work they describe.
-- Build future work on short-lived feature branches off `main`, keep CI green on every PR, and
-  do not redo completed work because of branch history.
-
-**Immediate task:** Phase 3 is in progress. The browser smoke test for the build →
-wait/collect → upgrade journey exists (`e2e/`, `pnpm test:e2e`, wired into CI), and the village now
-persists locally in IndexedDB with autosave, explicit schema versioning and safe restoration, and
-an existing building can be moved. What remains is drag-to-place walls, obstacle removal, the
-upgrade panel's speed-up/cancel controls, progress bars and toasts, shop categories, and the
-Keep 2 end-to-end run. See the Gate C
-checklist in [`PROGRESS.md`](../PROGRESS.md).
+**Current status:** Phase 3 is in progress. The browser village supports local IndexedDB
+persistence, Move Mode, obstacle removal, wall drag, and Speed Up/Cancel Upgrade. A fresh-village
+browser test demonstrates earned Keep 2 progression. This slice adds builder and selection progress
+bars and notices for natural completions, including offline restoration. Remaining work includes
+shop categories, placement overlays, keyboard coverage, and the 300-object performance check.
+See the Gate C checklist in [`PROGRESS.md`](../PROGRESS.md).
 
 Because branch state changes over time, verify the current GitHub state before acting on these notes.
 
@@ -63,8 +54,7 @@ The order in `docs/GAME_SPEC.md` is sensible. Preserve the offline single-player
   `apps/client/src/persistence/`, covered by unit tests and a browser reload test.
 - ~~Add move mode for existing buildings.~~ Done: `villageMove.ts` plus a browser journey that
   moves a starter building and checks it after a reload.
-- Next: obstacle removal, drag-to-place walls, and the speed-up/cancel controls the upgrade panel
-  lacks.
+- Next: close the remaining Gate C gaps listed above.
 - Configure `main` to require the relevant CI checks and disallow force-pushes where repository settings permit it.
 - Keep the working tree clean and ensure secrets, local databases, and generated build output are not committed.
 

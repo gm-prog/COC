@@ -51,6 +51,12 @@ import { getBuildingUpgradeSnapshot } from '../villageUpgrade';
 import { getUpgradeCancel } from '../villageUpgradeControls';
 import { readOnlyControlsNoteFor, readOnlyHintFor, saveIndicatorForProblem } from '../hud';
 import { isReadOnlyVillage, runVillageAction } from '../villageActions';
+import {
+  collectCompletionNotices,
+  isCompletionEvent,
+  type CompletionSource,
+} from '../villageCompletion';
+import { workProgressFor } from '../villageProgress';
 import type { VillageAutosave } from '../persistence/autosave';
 import type { VillageBootstrap } from '../persistence/bootstrap';
 import {
@@ -236,6 +242,14 @@ export class BootScene extends Phaser.Scene {
     if (document.visibilityState === 'hidden') this.flushOnHide();
   };
 
+  private readonly deliveredCompletions = new Set<string>();
+
+  private announceCompletions(events: readonly CompletionSource[]): void {
+    if (this.readOnly || events.length === 0) return;
+    const notices = collectCompletionNotices(events, this.deliveredCompletions);
+    if (notices.length > 0) this.hud.showCompletionNotices(notices);
+  }
+
   constructor(village: VillageBootstrap) {
     super({ key: BootScene.KEY });
     this.village = village;
@@ -307,7 +321,11 @@ export class BootScene extends Phaser.Scene {
       document.addEventListener('visibilitychange', this.onVisibilityChange);
       // A first-time player has a village worth keeping: persist the starter
       // immediately. Only reachable when the store was readable and empty.
-      if (this.village.source === 'new') this.persist();
+      // Save restored completions through the normal CAS-protected queue so
+      // a subsequent reload of the committed village cannot replay them.
+      if (this.village.source === 'new' || this.village.events.some(isCompletionEvent)) {
+        this.persist();
+      }
     }
 
     this.hud.setVillageSnapshot(
@@ -319,6 +337,7 @@ export class BootScene extends Phaser.Scene {
 
     this.recenter();
 
+    this.announceCompletions(this.village.events);
     this.setupInput();
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.teardownInput, this);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.teardownPersistence, this);
@@ -865,6 +884,10 @@ export class BootScene extends Phaser.Scene {
       const level = entity.definition.levels.find(
         (candidate) => candidate.level === entity.instance.level,
       );
+      const now = this.getNow();
+      const assignment = this.playerState.builders.busy.find(
+        (job) => job.buildingId === entity.instance.id,
+      );
       this.hud.setSelection({
         kind: 'building',
         id: entity.definition.id,
@@ -876,8 +899,17 @@ export class BootScene extends Phaser.Scene {
           this.playerState,
           GAME_CONFIG,
           entity.instance.id,
-          this.getNow(),
+          now,
         ),
+        progress: assignment
+          ? workProgressFor(
+              entity.instance,
+              GAME_CONFIG,
+              assignment.toLevel,
+              assignment.finishAt,
+              now,
+            )
+          : null,
         // The panel must know the session cannot act, or a restored read-only
         // record with work in flight would show controls that cannot succeed.
         // The explanation follows the standing hint, so a live conflict never
@@ -938,6 +970,7 @@ export class BootScene extends Phaser.Scene {
 
     const collection = result.events.find((event) => event.type === 'ResourceCollected');
     this.playerState = result.state;
+    this.announceCompletions(result.events);
     this.persist();
     this.hud.setVillageSnapshot(
       buildVillageHudSnapshot(this.playerState, GAME_CONFIG, now),
@@ -1007,6 +1040,7 @@ export class BootScene extends Phaser.Scene {
     }
 
     this.playerState = attempt.state;
+    this.announceCompletions(attempt.events);
     this.persist();
 
     // The obstacle no longer exists, so its selection target must go with it.
@@ -1057,9 +1091,7 @@ export class BootScene extends Phaser.Scene {
   /**
    * A short-lived number or message above a tile.
    *
-   * Presentation only, and deliberately not a toast: Phase 3's completion-toast
-   * item is still open, so this stays the lightweight feedback the collection
-   * flow already used.
+   * Placement and collection feedback stays separate from completion notices.
    */
   private showFloatingMessage(
     point: { x: number; y: number },
@@ -1110,6 +1142,7 @@ export class BootScene extends Phaser.Scene {
     }
 
     this.playerState = result.state;
+    this.announceCompletions(result.events);
     this.persist();
     this.hud.setVillageSnapshot(
       buildVillageHudSnapshot(this.playerState, GAME_CONFIG, now),
@@ -1173,6 +1206,7 @@ export class BootScene extends Phaser.Scene {
         event.type === 'SpeedUpUsed',
     );
     this.adoptActionState(result.state, now);
+    this.announceCompletions(result.events);
     this.hud.setHint(spent?.gemsSpent === 1 ? 'upgrade.speedUpHintOneGem' : 'upgrade.speedUpHint', {
       gems: spent?.gemsSpent ?? 0,
       building: buildingName,
@@ -1277,6 +1311,7 @@ export class BootScene extends Phaser.Scene {
       (event) => event.type === 'BuildingRemoved' && event.buildingId === buildingId,
     );
     this.adoptActionState(result.state, now);
+    this.announceCompletions(result.events);
     this.hud.setHint(removed ? 'upgrade.cancelHintRemoved' : 'upgrade.cancelHint', {
       building: buildingName,
     });
@@ -1347,6 +1382,7 @@ export class BootScene extends Phaser.Scene {
     }
 
     this.playerState = caught.state;
+    this.announceCompletions(caught.events);
     if (caught.events.length > 0) {
       // Same rule as the tick: completions are worth writing, pure accrual is
       // not (`lastAccruedAt` reproduces it after a reload).
@@ -1631,6 +1667,7 @@ export class BootScene extends Phaser.Scene {
     }
 
     this.playerState = plan.state;
+    this.announceCompletions(plan.events);
     this.persist();
 
     this.drawVillageEntities();
@@ -1694,6 +1731,7 @@ export class BootScene extends Phaser.Scene {
     }
 
     this.playerState = result.state;
+    this.announceCompletions(result.events);
     this.persist();
     this.selectedEntity = null;
     this.selectedTile = null;
@@ -1856,6 +1894,7 @@ export class BootScene extends Phaser.Scene {
     }
 
     this.playerState = attempt.state;
+    this.announceCompletions(attempt.events);
     this.persist();
     this.cancelMode();
     // Redraw from the authoritative state, then re-derive the selected entity so
@@ -1916,6 +1955,7 @@ export class BootScene extends Phaser.Scene {
       const caught = catchUp(this.playerState, now, GAME_CONFIG);
       if (caught.ok) {
         this.playerState = caught.state;
+        this.announceCompletions(caught.events);
         this.hud.setVillageSnapshot(
           buildVillageHudSnapshot(this.playerState, GAME_CONFIG, now),
         );

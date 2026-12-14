@@ -30,8 +30,18 @@ describe('village HUD snapshot', () => {
       total: 2,
       available: 0,
       busy: [
-        { buildingId: 2, buildingType: 'gold_mine', remainingMs: 60_000 },
-        { buildingId: 3, buildingType: 'essence_well', remainingMs: 120_000 },
+        {
+          buildingId: 2,
+          buildingType: 'gold_mine',
+          remainingMs: 60_000,
+          progress: { kind: 'upgrade', durationMs: 32_000, progress: 0, percent: 0 },
+        },
+        {
+          buildingId: 3,
+          buildingType: 'essence_well',
+          remainingMs: 120_000,
+          progress: { kind: 'upgrade', durationMs: 32_000, progress: 0, percent: 0 },
+        },
       ],
     });
   });
