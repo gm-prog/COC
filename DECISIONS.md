@@ -865,3 +865,44 @@ in-flight upgrade writes nothing and keeps its revision.
 **What this does not decide.** No command, no simulation rule, no price, refund, duration, builder
 count or Keep progression changes. Refusals still adopt nothing and write nothing; a successful action
 still adopts the state the command returned.
+
+## D43 · 2026-10-19 · Progress bars are derived from the assignment and the configured duration, never stored
+
+**The simulation was not changed to make progress visible.** `BuilderAssignment` already carries
+`buildingId`, `toLevel` and `finishAt`, and the duration for a target level is a config fact
+(`buildings.json → buildSeconds` via `upgradeDurationMs`). Adding a `startAt` to the state would
+have changed the save schema for something presentation can derive. The client therefore computes
+`startAt = finishAt − upgradeDurationMs(config, type, toLevel)` and `progress = (now − startAt) /
+duration`, clamped to `[0, 0.99]`.
+
+**Why the ceiling and not 1.0.** Between the instant work becomes due and the next `catchUp`, the
+state can still hold the assignment while `now >= finishAt`. A full bar there would claim a
+completion the simulation has not accepted. The ratio and the whole percent stop at 0.99 / 99%
+while the assignment exists, and the bar disappears only when the completion is real and
+`catchUp` has released the builder. Completion remains entirely `catchUp`'s decision: nothing in
+`apps/client/src/villageProgress.ts` mutates state or decides that a build is done.
+
+**Unusable durations are omitted, not guessed.** `upgradeDurationMs` returns 0 when the level table
+has no row for `toLevel`; a bad config could also carry a non-finite value. Those rows fall back
+to the plain countdown and render no bar, rather than a progress indicator built from a division by
+zero.
+
+**Boundary behaviour.** Start = 0%. Midpoint = 50%. Just before the deadline, the bar is capped
+at 99% with the countdown showing `1s`. After completion or cancellation the assignment is gone
+and the bar disappears. Busy builders keep the existing order (soonest finish, then building ID).
+
+**What this does not decide.** No command, no simulation rule, no duration, cost, builder limit or
+Keep gate changes. The bar is computed on the existing once-a-second HUD refresh — no new timer,
+no per-frame loop — and `aria-valuenow`/`aria-valuemax` expose the same percent the bar shows.
+
+## D44 · 2026-10-19 · Announce accepted completions, not elapsed countdowns
+
+Restoration, the HUD tick and actions all send accepted `UpgradeFinished` events to one client
+mapper. It remembers building ID and level transition for the scene lifetime. A batch with
+`SpeedUpUsed` keeps the existing gem-spend confirmation instead of showing another message for
+the same building. Cancellation never enters the completion stream.
+
+Offline completions queue the reconciled state through the existing autosave and revision check.
+Once committed, the completed state no longer generates the event on reload. A reload before a
+successful commit can legitimately reconcile the old assignment again; there is no durable notice
+ledger, and no save schema change.
