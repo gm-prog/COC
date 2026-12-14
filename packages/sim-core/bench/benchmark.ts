@@ -13,6 +13,7 @@
 // on sim-core), and this is a dev script, not shipped code.
 import buildings from '../../game-data/data/buildings.json' with { type: 'json' };
 import economy from '../../game-data/data/economy.json' with { type: 'json' };
+import limits from '../../game-data/data/limits.json' with { type: 'json' };
 import obstacles from '../../game-data/data/obstacles.json' with { type: 'json' };
 import starter from '../../game-data/data/starter.json' with { type: 'json' };
 import { applyCommand, type GameCommand } from '../src/commands/index.js';
@@ -22,7 +23,18 @@ import { hashState } from '../src/serialize/index.js';
 import { clonePlayerState, createNewPlayerState, type PlayerState } from '../src/state/index.js';
 import { loadGameConfig } from '../src/validate/index.js';
 
-const config = loadGameConfig({ version: '1.0.0', buildings, obstacles, economy, starter });
+// Every section `GameConfigSchema` requires, taken from the same balance tables
+// the game ships: the benchmark must exercise the real configuration contract,
+// so a data change that invalidates it fails here too rather than being papered
+// over with benchmark-local values.
+const config = loadGameConfig({
+  version: '1.0.0',
+  buildings,
+  obstacles,
+  economy,
+  starter,
+  limits,
+});
 
 function timed(label: string, run: () => void): void {
   const start = process.hrtime.bigint();
@@ -66,9 +78,14 @@ type DistributiveOmit<T, K extends keyof never> = T extends unknown ? Omit<T, K>
 // spaced far enough apart for the previous one to have finished.
 const STEP_MS = 60_000;
 
+// The second construction is an `essence_well` rather than a third `gold_mine`:
+// the starter already holds one Gold Mine and Keep 1 permits two, so a third
+// placement was refused with `building_limit_reached`. Both are 3x3 economy
+// buildings with the same builder and time cost, so the workload is unchanged
+// in shape — it just uses a building the real limits allow.
 const commands: readonly DistributiveOmit<GameCommand, 'id'>[] = [
   { type: 'PlaceBuilding', payload: { buildingType: 'gold_mine', x: 26, y: 17 } },
-  { type: 'PlaceBuilding', payload: { buildingType: 'gold_mine', x: 30, y: 17 } },
+  { type: 'PlaceBuilding', payload: { buildingType: 'essence_well', x: 30, y: 17 } },
   { type: 'RemoveObstacle', payload: { obstacleId: 4 } },
   { type: 'MoveBuilding', payload: { buildingId: 2, x: 34, y: 34 } },
   { type: 'CollectResource', payload: { buildingId: 2 } },
