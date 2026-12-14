@@ -42,8 +42,6 @@ const HUD_TICK_MS = 1_000;
 const WELL_TILE: Tile = { x: 23, y: 17 };
 /** Starter Gold Mine, instance 2: 3×3 at (14, 17), level 1. */
 const MINE_TILE: Tile = { x: 14, y: 17 };
-/** Starter Keep: 4×4 at (18, 18), level 1. */
-const KEEP_TILE: Tile = { x: 18, y: 18 };
 /** A free 3×3 spot in the buildable core, already used by the placement smoke test. */
 const STORE_TILE: Tile = { x: 24, y: 24 };
 
@@ -155,7 +153,9 @@ test('1. an upgrade can be sped up, and the gem cost, level and builders all fol
 
   // 3. Speed it up. The command charges the gems and finishes the work.
   await speedUp.click();
-  await expect(page.locator('#selection-upgrade-title')).toHaveText('Next: level 2');
+  // The panel re-derives from the new state: the well is now level 2, so the
+  // next offer is level 3 and the in-flight controls are gone.
+  await expect(page.locator('#selection-upgrade-title')).toHaveText('Next: level 3');
   await expect(page.locator('#selection-meta')).toHaveText('Level 2 · Tile 23, 17');
   await expect(page.locator('#resource-gems-value')).toHaveText('49');
   await expect(page.locator('#builders-count')).toHaveText('2 / 2 available');
@@ -345,6 +345,8 @@ test('4. an unaffordable Speed Up is unavailable and says exactly what is missin
       request.onerror = () => reject(request.error);
     });
     try {
+      // Resolve on `oncomplete`, not on the `put` call: the reload below must
+      // see a committed transaction, not one still in flight.
       await new Promise<void>((resolve, reject) => {
         const tx = database.transaction('village', 'readwrite');
         const store = tx.objectStore('village');
@@ -353,9 +355,11 @@ test('4. an unaffordable Speed Up is unavailable and says exactly what is missin
           const record = get.result as { state: { resources: { gems: number } } };
           record.state.resources.gems = 0;
           store.put(record, 'current');
-          resolve();
         };
         get.onerror = () => reject(get.error);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
       });
     } finally {
       database.close();
@@ -365,16 +369,17 @@ test('4. an unaffordable Speed Up is unavailable and says exactly what is missin
   await expect(page.locator('#game canvas')).toBeVisible();
   await expect(page.locator('#resource-gems-value')).toHaveText('0');
 
-  // The Keep's 5-minute upgrade costs 2 gems. With none, the button is still
-  // shown — the player must be able to see the price — but it cannot be pressed.
-  await selectBuilding(page, KEEP_TILE, 'Keep');
+  // A Gold Mine upgrade is affordable (230 of 1,000 Gold) with the gems gone. Its
+  // Speed Up costs the 1-gem floor, and the player has none, so the button is
+  // still shown — the price must be visible — but it cannot be pressed.
+  await selectBuilding(page, MINE_TILE, 'Gold Mine');
   await startUpgrade(page);
   const speedUp = page.getByTestId('selection-speed-up');
-  await expect(speedUp).toHaveText('Speed Up · 2 gems');
+  await expect(speedUp).toHaveText('Speed Up · 1 gem');
   await expect(speedUp).toBeDisabled();
   await expect(page.getByTestId('selection-speed-up-note')).toBeVisible();
   await expect(page.getByTestId('selection-speed-up-note')).toHaveText(
-    'This Speed Up needs 2 gems; you have 0.',
+    'This Speed Up needs 1 gem; you have 0.',
   );
 
   // It stays that way across refreshes, and the work is untouched.
@@ -415,9 +420,11 @@ test('5. a read-only session offers neither control and writes nothing', async (
           const record = get.result as { state: { lastSyncAt: number } };
           record.state.lastSyncAt = Date.now() + 3_600_000;
           store.put(record, 'current');
-          resolve();
         };
         get.onerror = () => reject(get.error);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
       });
     } finally {
       database.close();
