@@ -52,6 +52,13 @@ describe('building upgrade snapshot', () => {
       targetLevel: 2,
       remainingMs: 30_000,
       target: { level: 2 },
+      // The Speed Up affordance travels with the same snapshot, priced at the
+      // same instant, so one HUD refresh keeps countdown and price together.
+      speedUp: {
+        kind: 'available',
+        remainingMs: 30_000,
+        affordable: true,
+      },
     });
 
     mine.upgrade = undefined;

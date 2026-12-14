@@ -6,6 +6,7 @@ import {
   type PlayerState,
   type UpgradeRejection,
 } from '@coc/sim-core';
+import { getUpgradeSpeedUp, type UpgradeSpeedUpSnapshot } from './villageUpgradeControls';
 
 export type BuildingUpgradeSnapshot =
   | {
@@ -28,6 +29,12 @@ export type BuildingUpgradeSnapshot =
       targetLevel: number;
       remainingMs: number;
       target?: BuildingLevel;
+      /**
+       * The Speed Up affordance, priced for the same instant as `remainingMs`.
+       * Attached here so the one HUD refresh that already runs every second
+       * updates the countdown, the price and the affordability together.
+       */
+      speedUp?: Extract<UpgradeSpeedUpSnapshot, { kind: 'available' }>;
     }
   | { kind: 'max_level'; currentLevel: number }
   | { kind: 'missing' };
@@ -49,12 +56,15 @@ export function getBuildingUpgradeSnapshot(
   if (!definition) return { kind: 'missing' };
 
   if (building.upgrade !== undefined) {
+    const remainingMs = Math.max(0, building.upgrade.finishAt - now);
+    const speedUp = getUpgradeSpeedUp(state, config, buildingId, now);
     return {
       kind: 'in_progress',
       currentLevel: building.level,
       targetLevel: building.upgrade.toLevel,
-      remainingMs: Math.max(0, building.upgrade.finishAt - now),
+      remainingMs,
       target: definition.levels.find((entry) => entry.level === building.upgrade?.toLevel),
+      ...(speedUp.kind === 'available' ? { speedUp } : {}),
     };
   }
 
