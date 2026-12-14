@@ -133,6 +133,8 @@
   "upgrade.speedUpOneGem": "Speed Up · 1 gem",
   "upgrade.speedUpNamed": "Speed up the upgrade of {building} for {gems} gems",
   "upgrade.speedUpNamedOneGem": "Speed up the upgrade of {building} for 1 gem",
+  "upgrade.speedUpUnpriced": "Speed Up",
+  "upgrade.speedUpUnpricedNamed": "Speed up the upgrade of {building}",
   "upgrade.speedUpUnaffordable": "This Speed Up needs {gems} gems; you have {have}.",
   "upgrade.speedUpUnaffordableOneGem": "This Speed Up needs 1 gem; you have {have}.",
   "upgrade.speedUpHint": "Spent {gems} gems to finish the upgrade of {building}.",
@@ -153,6 +155,7 @@
   "upgrade.cancelHintRemoved": "Cancelled the construction of {building}; its tiles are free again.",
   "upgrade.cancelRejected": "Cancel failed: {reason}",
   "upgrade.readOnlyControls": "Read-only session: Speed Up and Cancel Upgrade are unavailable until this device's clock is corrected and the game is reloaded.",
+  "upgrade.readOnlyControlsConflict": "Read-only session: another tab saved a newer village, so Speed Up and Cancel Upgrade are unavailable until this page is reloaded from that save.",
   "upgrade.completedNaturally": "{building} finished upgrading while you were looking at it.",
   "upgrade.completedNaturallyConstruction": "{building} finished building while you were looking at it."
 }

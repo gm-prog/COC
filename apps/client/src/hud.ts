@@ -58,6 +58,18 @@ export function readOnlyHintFor(indicator: SaveIndicator): TranslationKey {
 }
 
 /**
+ * The panel's read-only explanation, matched to the standing hint.
+ *
+ * A conflict caused by another tab has nothing to do with the device clock; a
+ * panel note that sent that player to fix their clock would hide the one action
+ * that recovers their progress (reload). The note follows the same rule as
+ * `readOnlyHintFor` so the two can never disagree.
+ */
+export function readOnlyControlsNoteFor(hint: TranslationKey): TranslationKey {
+  return hint === 'hud.conflict' ? 'upgrade.readOnlyControlsConflict' : 'upgrade.readOnlyControls';
+}
+
+/**
  * Maps a load problem to the indicator that explains it.
  *
  * Exported so the scene does not have to know which codes mean "no store" and
@@ -624,6 +636,8 @@ export class Hud {
        * global so the HUD stays a display of what the scene knows.
        */
       readOnly?: boolean;
+      /** Explanation shown under the in-flight controls of a read-only panel. */
+      readOnlyNoteKey?: TranslationKey;
     } | null,
   ): void {
     const panel = this.el('selection-panel');
@@ -695,6 +709,7 @@ export class Hud {
       details.entityId,
       t(`${details.kind}.${details.id}` as TranslationKey),
       details.readOnly === true,
+      details.readOnlyNoteKey,
     );
   }
 
@@ -785,6 +800,7 @@ export class Hud {
     buildingId?: number,
     buildingName?: string,
     readOnly = false,
+    readOnlyNoteKey: TranslationKey = 'upgrade.readOnlyControls',
   ): void {
     const panel = this.el('selection-upgrade');
     const title = this.el('selection-upgrade-title');
@@ -835,7 +851,7 @@ export class Hud {
       stats.textContent = snapshot.target ? this.formatUpgradeStats(snapshot.target) : '';
       status.textContent = t('upgrade.working');
       if (readOnly) {
-        this.showReadOnlyControls();
+        this.showReadOnlyControls(snapshot.speedUp, buildingName, readOnlyNoteKey);
         return;
       }
       this.setSpeedUpAction(snapshot.speedUp, buildingId, buildingName);
@@ -897,6 +913,9 @@ export class Hud {
     }
     for (const id of ['selection-speed-up', 'selection-cancel-upgrade']) {
       this.el(id)?.removeAttribute('aria-describedby');
+      // A hidden control must not keep an accessible name for work it no
+      // longer offers.
+      this.el(id)?.removeAttribute('aria-label');
     }
   }
 
@@ -913,7 +932,11 @@ export class Hud {
    * This is presentation, never protection. `runVillageAction` refuses the
    * command in a read-only session regardless of what the DOM shows.
    */
-  private showReadOnlyControls(): void {
+  private showReadOnlyControls(
+    speedUpPreview?: Extract<BuildingUpgradeSnapshot, { kind: 'in_progress' }>['speedUp'],
+    buildingName?: string,
+    noteKey: TranslationKey = 'upgrade.readOnlyControls',
+  ): void {
     const speedUp = this.el('selection-speed-up') as HTMLButtonElement | null;
     const cancel = this.el('selection-cancel-upgrade') as HTMLButtonElement | null;
     const note = this.el('selection-speed-up-note');
@@ -923,16 +946,41 @@ export class Hud {
     // so the two controls are shown too — visible, and visibly unavailable.
     speedUp.hidden = false;
     cancel.hidden = false;
-    speedUp.textContent = t('upgrade.speedUp');
     speedUp.disabled = true;
     cancel.disabled = true;
     // No ids: nothing on screen may name a target the player cannot act on.
     delete speedUp.dataset.buildingId;
     delete cancel.dataset.buildingId;
 
+    // The price is a fact about the save, not a capability: a read-only panel
+    // still quotes what the Speed Up would cost, with the same plural rule and
+    // the same accessible name as the writable control. A disabled button whose
+    // text is a bare template and whose name is missing tells a screen-reader
+    // user nothing about what is unavailable.
+    if (speedUpPreview === undefined) {
+      speedUp.textContent = t('upgrade.speedUpUnpriced');
+      speedUp.setAttribute(
+        'aria-label',
+        t('upgrade.speedUpUnpricedNamed', { building: buildingName ?? '' }),
+      );
+    } else {
+      const { costGems } = speedUpPreview;
+      speedUp.textContent = t(costGems === 1 ? 'upgrade.speedUpOneGem' : 'upgrade.speedUp', {
+        gems: costGems,
+      });
+      speedUp.setAttribute(
+        'aria-label',
+        t(costGems === 1 ? 'upgrade.speedUpNamedOneGem' : 'upgrade.speedUpNamed', {
+          building: buildingName ?? '',
+          gems: costGems,
+        }),
+      );
+    }
+    cancel.setAttribute('aria-label', t('upgrade.cancelNamed', { building: buildingName ?? '' }));
+
     if (note) {
       note.hidden = false;
-      note.textContent = t('upgrade.readOnlyControls');
+      note.textContent = t(noteKey);
       speedUp.setAttribute('aria-describedby', 'selection-speed-up-note');
       cancel.setAttribute('aria-describedby', 'selection-speed-up-note');
     }
@@ -1089,8 +1137,12 @@ export class Hud {
    * left holding a stale id can never dispatch a second cancellation. Escape and
    * the backdrop still take the browser's own path and land in
    * `handleCancelClosed`, which is why that handler also retires the id.
+   *
+   * Public because the scene needs the synchronous guarantee: when a live
+   * save conflict turns the session read-only, the browser's queued `close`
+   * event is too late to stop a confirm button that still carries a target.
    */
-  private retireCancelUpgradeDialog(): void {
+  retireCancelUpgradeDialog(): void {
     this.closeCancelUpgradeDialog();
     this.handleCancelClosed();
   }

@@ -132,6 +132,45 @@ async function storedUpgradeFinishAt(page: Page, buildingId: number): Promise<nu
   return building.upgrade.finishAt;
 }
 
+/**
+ * Simulates another tab committing a newer record: the stored revision is
+ * bumped without touching the village, so the next write from this tab must be
+ * refused by the compare-and-swap rather than overwrite the winner.
+ */
+async function bumpStoredRevision(page: Page, by: number): Promise<number> {
+  return page.evaluate(async (delta) => {
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('emberhold');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise<number>((resolve, reject) => {
+        const tx = database.transaction('village', 'readwrite');
+        const store = tx.objectStore('village');
+        const get = store.get('current');
+        let next = -1;
+        get.onsuccess = () => {
+          const record = get.result as { revision: number } | undefined;
+          if (!record) {
+            reject(new Error('there is no stored record to bump'));
+            return;
+          }
+          next = record.revision + delta;
+          record.revision = next;
+          store.put(record, 'current');
+        };
+        get.onerror = () => reject(get.error);
+        tx.oncomplete = () => resolve(next);
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+    } finally {
+      database.close();
+    }
+  }, by);
+}
+
 async function storedRevision(page: Page): Promise<number> {
   return (await storedRecord(page))?.revision ?? -1;
 }
@@ -750,6 +789,12 @@ test('6. a read-only session keeps a real in-flight upgrade visible, offers no a
   await expect(note).toContainText('unavailable');
   await expect(speedUp).toHaveAccessibleDescription(/Read-only session/);
   await expect(cancel).toHaveAccessibleDescription(/Read-only session/);
+  // The price is a fact about the save, so the read-only button still quotes
+  // it — with the same plural rule and accessible name as the writable control,
+  // never an uninterpolated template.
+  await expect(speedUp).toHaveText('Speed Up · 1 gem');
+  await expect(speedUp).toHaveAccessibleName('Speed up the upgrade of Essence Well for 1 gem');
+  await expect(cancel).toHaveAccessibleName('Cancel the upgrade of Essence Well');
 
   // 6. Nothing can be dispatched: clicking either control leaves the village
   //    and the dialog exactly as they were.
@@ -867,4 +912,81 @@ test('7. a backdrop press dismisses the confirmation without changing anything',
   await expect(page.locator('#builders-count')).toHaveText('2 / 2 available');
 
   browserErrors.expectNone('the backdrop-dismissed confirmation');
+});
+
+test('8. a live save conflict retires the open confirmation and leaves no action that can dispatch', async ({
+  page,
+}) => {
+  const browserErrors = collectBrowserErrors(page);
+
+  await page.clock.install({ time: START_TIME });
+  await page.goto('/');
+  await expect(page.locator('#game canvas')).toBeVisible();
+  await freezeClock(page);
+  await page.clock.runFor(SAVE_DEBOUNCE_MS);
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-save-state', 'saved');
+
+  await selectBuilding(page, MINE_TILE, 'Gold Mine');
+
+  // 1. Start an upgrade and open its Cancel confirmation *before* the queued
+  //    write lands, so the conflict arrives while the dialog is on screen.
+  //    The upgrade is live in memory; its write is still behind the debounce.
+  await page.getByTestId('selection-panel').getByRole('button', { name: 'Upgrade' }).click();
+  await expect(page.locator('#selection-upgrade-title')).toContainText('Upgrading to level');
+  await expect(page.locator('#resource-gold-value')).toHaveText('770 / 1000');
+
+  const dialog = page.getByTestId('cancel-upgrade-dialog');
+  const cancelButton = page.getByTestId('selection-cancel-upgrade');
+  const speedUp = page.getByTestId('selection-speed-up');
+  await cancelButton.click();
+  await expect(dialog).toBeVisible();
+  await expect(page.getByTestId('cancel-upgrade-confirm')).toHaveAttribute('data-building-id', '2');
+  await expect(speedUp).toBeEnabled();
+
+  // 2. Another tab commits a newer record. The write this tab already queued is
+  //    then refused by the compare-and-swap — a live conflict.
+  const bumpedTo = await bumpStoredRevision(page, 5);
+  const revisionBeforeConflict = await storedRevision(page);
+  expect(revisionBeforeConflict).toBe(bumpedTo);
+  await page.clock.runFor(SAVE_DEBOUNCE_MS);
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-save-state', 'conflict');
+
+  // 3. The open confirmation is closed and its target retired — synchronously,
+  //    not left to a queued browser `close` event.
+  await expect(dialog).toBeHidden();
+  await expect(page.getByTestId('cancel-upgrade-confirm')).not.toHaveAttribute(
+    'data-building-id',
+    /./,
+  );
+
+  // 4. Both controls are now disabled and carry no target, and the panel says
+  //    why in the terms of a conflict — not the device clock.
+  await expect(speedUp).toBeDisabled();
+  await expect(cancelButton).toBeDisabled();
+  await expect(speedUp).not.toHaveAttribute('data-building-id', /./);
+  await expect(cancelButton).not.toHaveAttribute('data-building-id', /./);
+  const note = page.getByTestId('selection-speed-up-note');
+  await expect(note).toContainText('another tab saved a newer village');
+  await expect(note).toContainText('reloaded');
+  await expect(note).not.toContainText('clock');
+  await expect(page.getByTestId('hint')).toContainText('another tab saved a newer village');
+  // The facts of the save are still visible: the upgrade is still running.
+  await expect(page.locator('#selection-upgrade-title')).toContainText('Upgrading to level 2');
+  await expect(page.locator('#selection-speed-up')).toHaveText('Speed Up · 1 gem');
+  await expect(speedUp).toHaveAccessibleName('Speed up the upgrade of Gold Mine for 1 gem');
+
+  // 5. Nothing can dispatch, and the record the other tab owns is untouched.
+  await speedUp.click({ force: true });
+  await cancelButton.click({ force: true });
+  await settle(page);
+  await expect(dialog).toBeHidden();
+  await expect(page.locator('#resource-gems-value')).toHaveText('50');
+  await expect(page.locator('#resource-gold-value')).toHaveText('770 / 1000');
+  await expect(page.locator('#builders-count')).toHaveText('1 / 2 available');
+  expect(await storedRevision(page)).toBe(revisionBeforeConflict);
+  expect((await storedRecord(page))?.state.buildings.find((b) => b.id === 2)?.upgrade).toBe(
+    undefined,
+  );
+
+  browserErrors.expectNone('the live save conflict journey');
 });

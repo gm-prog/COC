@@ -648,6 +648,108 @@ describe('read-only sessions with work in flight', () => {
     );
   });
 
+  it('quotes the real gem price and a correct accessible name, not a raw template', () => {
+    const { hud, nodes } = fakeHud();
+    hud.setShopHandlers(emptyHandlers());
+    hud.setSelection({ ...wellSelection(upgradingWell(), 0), readOnly: true });
+
+    // A 32 s upgrade prices at the 1-gem floor. The read-only button states the
+    // price a player would pay — it is a fact about the save, not a capability
+    // — and the singular rule matches the writable control exactly.
+    expect(nodes['selection-speed-up']!.textContent).toBe('Speed Up · 1 gem');
+    expect(nodes['selection-speed-up']!.attributes['aria-label']).toBe(
+      'Speed up the upgrade of Essence Well for 1 gem',
+    );
+    expect(nodes['selection-cancel-upgrade']!.attributes['aria-label']).toBe(
+      'Cancel the upgrade of Essence Well',
+    );
+
+    // Still unavailable and still untargeted: the price is information, never
+    // an invitation.
+    expect(nodes['selection-speed-up']!.disabled).toBe(true);
+    expect(nodes['selection-speed-up']!.dataset.buildingId).toBeUndefined();
+    expect(nodes['selection-cancel-upgrade']!.dataset.buildingId).toBeUndefined();
+    // No unresolved placeholder survives anywhere in the control's text.
+    expect(nodes['selection-speed-up']!.textContent).not.toContain('{');
+  });
+
+  it('uses the plural rule for a multi-gem price in a read-only session', () => {
+    const { hud, nodes } = fakeHud();
+    hud.setShopHandlers(emptyHandlers());
+
+    // The Keep's level 2 costs 2 gems (300 s of work), so the plural branch is
+    // exercised rather than assumed.
+    const base = createNewPlayerState(GAME_CONFIG, 0);
+    const rich = { ...base, resources: { ...base.resources, gold: 5000, essence: 5000 } };
+    const started = applyCommand(
+      rich,
+      { id: 'keep', type: 'StartUpgrade', payload: { buildingId: 1 } },
+      { config: GAME_CONFIG, now: 0 },
+    );
+    if (!started.ok) throw new Error('fixture failed to start the Keep upgrade');
+
+    hud.setSelection({
+      kind: 'building',
+      id: 'keep',
+      entityId: 1,
+      x: 0,
+      y: 0,
+      level: 1,
+      upgrade: getBuildingUpgradeSnapshot(started.state, GAME_CONFIG, 1, 0),
+      readOnly: true,
+    });
+
+    expect(nodes['selection-speed-up']!.textContent).toBe('Speed Up · 2 gems');
+    expect(nodes['selection-speed-up']!.attributes['aria-label']).toBe(
+      'Speed up the upgrade of Keep for 2 gems',
+    );
+    expect(nodes['selection-speed-up']!.disabled).toBe(true);
+  });
+
+  it('says only what it is when the snapshot carries no price', () => {
+    const { hud, nodes } = fakeHud();
+    hud.setShopHandlers(emptyHandlers());
+
+    // Defensive: a snapshot without a speed-up preview has no price to quote.
+    // The button must not fall back to an uninterpolated template.
+    hud.setSelection({
+      kind: 'building',
+      id: 'essence_well',
+      entityId: 3,
+      x: 23,
+      y: 17,
+      level: 1,
+      upgrade: {
+        kind: 'in_progress',
+        currentLevel: 1,
+        targetLevel: 2,
+        remainingMs: 32_000,
+      },
+      readOnly: true,
+    });
+
+    expect(nodes['selection-speed-up']!.textContent).toBe('Speed Up');
+    expect(nodes['selection-speed-up']!.attributes['aria-label']).toBe(
+      'Speed up the upgrade of Essence Well',
+    );
+    expect(nodes['selection-speed-up']!.disabled).toBe(true);
+    expect(nodes['selection-speed-up']!.dataset.buildingId).toBeUndefined();
+  });
+
+  it('drops the accessible name when the panel offers nothing to act on', () => {
+    const { hud, nodes } = fakeHud();
+    hud.setShopHandlers(emptyHandlers());
+
+    hud.setSelection({ ...wellSelection(upgradingWell(), 0), readOnly: true });
+    expect(nodes['selection-speed-up']!.attributes['aria-label']).toContain('Essence Well');
+
+    // Hide the panel. A hidden control must not keep a stale accessible name
+    // for work it no longer offers.
+    hud.setSelection(null);
+    expect(nodes['selection-speed-up']!.attributes['aria-label']).toBeUndefined();
+    expect(nodes['selection-cancel-upgrade']!.attributes['aria-label']).toBeUndefined();
+  });
+
   it('restores full behaviour when the session is writable again', () => {
     const { hud, nodes } = fakeHud();
     hud.setShopHandlers(emptyHandlers());

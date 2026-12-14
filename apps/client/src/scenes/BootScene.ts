@@ -49,7 +49,7 @@ import {
 import { listBuildingShopItems } from '../villageShop';
 import { getBuildingUpgradeSnapshot } from '../villageUpgrade';
 import { getUpgradeCancel } from '../villageUpgradeControls';
-import { readOnlyHintFor, saveIndicatorForProblem } from '../hud';
+import { readOnlyControlsNoteFor, readOnlyHintFor, saveIndicatorForProblem } from '../hud';
 import { isReadOnlyVillage, runVillageAction } from '../villageActions';
 import type { VillageAutosave } from '../persistence/autosave';
 import type { VillageBootstrap } from '../persistence/bootstrap';
@@ -335,8 +335,12 @@ export class BootScene extends Phaser.Scene {
   private enterReadOnly(indicator: 'conflict'): void {
     const hintKey = readOnlyHintFor(indicator);
     if (this.readOnly) {
+      const changed = this.readOnlyHintKey !== hintKey;
       this.readOnlyHintKey = hintKey;
       this.hud.setSaveIndicator(indicator);
+      // The panel's explanation is chosen from the hint, so a repeat entry that
+      // changes the reason must re-render it rather than leave the old wording.
+      if (changed) this.refreshSelectionAfterCatchUp();
       return;
     }
     this.readOnly = true;
@@ -344,6 +348,15 @@ export class BootScene extends Phaser.Scene {
     // Whichever mode is open, it has to close: a ghost left on the map would
     // suggest a drop is still possible in a session that can never save.
     this.cancelMode();
+    // A confirmation opened while this tab could still save must not outlive
+    // the moment it cannot. Retiring synchronously (rather than waiting for the
+    // browser's queued `close` event) clears the confirm button's target now,
+    // so a queued click cannot dispatch a command into a read-only session.
+    this.hud.retireCancelUpgradeDialog();
+    // Rebuild the panel from the same state at the frozen instant, so the two
+    // in-flight controls become disabled and untargeted now instead of on the
+    // next one-second tick.
+    this.refreshSelectionAfterCatchUp();
     this.hud.setSaveIndicator(indicator);
     this.hud.setHint(hintKey);
   }
@@ -867,7 +880,10 @@ export class BootScene extends Phaser.Scene {
         ),
         // The panel must know the session cannot act, or a restored read-only
         // record with work in flight would show controls that cannot succeed.
+        // The explanation follows the standing hint, so a live conflict never
+        // tells the player to fix a clock that is fine.
         readOnly: this.readOnly,
+        readOnlyNoteKey: readOnlyControlsNoteFor(this.readOnlyHintKey),
         ...(level?.produces
           ? {
               collection: {
@@ -1113,6 +1129,14 @@ export class BootScene extends Phaser.Scene {
    * come from the command, never from the button.
    */
   private speedUpBuildingUpgrade(buildingId: number): void {
+    // Checked before anything can reconcile. `catchUp` is an in-memory
+    // mutation, and a read-only session must not perform one on a click —
+    // even one that could never be saved.
+    if (this.readOnly) {
+      this.hud.setHint(this.readOnlyHintKey);
+      return;
+    }
+
     const now = this.getNow();
     const buildingName = this.buildingName(buildingId);
 
@@ -1209,6 +1233,13 @@ export class BootScene extends Phaser.Scene {
    * selected building no longer exists.
    */
   private cancelBuildingUpgrade(buildingId: number): void {
+    // Same rule as Speed Up: no reconciliation, no adoption, no command. A
+    // read-only session must leave memory exactly as it found it.
+    if (this.readOnly) {
+      this.hud.setHint(this.readOnlyHintKey);
+      return;
+    }
+
     const now = this.getNow();
     const buildingName = this.buildingName(buildingId);
 
