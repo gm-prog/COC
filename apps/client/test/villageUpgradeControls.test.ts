@@ -158,6 +158,32 @@ describe('cancel preview', () => {
     expect(preview.paidCost).toEqual(expected);
   });
 
+  it('follows the shared refund rule when no builder has begun the work', () => {
+    // The queued-item branch is unreachable through the commands today (there
+    // is no builder queue), but the preview must not hard-code "nothing back":
+    // it asks the same `refundFor` the command asks, so a state the rules could
+    // one day produce is described correctly rather than guessed at.
+    const state = upgradingWell(0);
+    state.builders.busy = [];
+
+    const preview = getUpgradeCancel(state, GAME_CONFIG, WELL_ID);
+    if (preview.kind !== 'available') throw new Error('expected work');
+
+    const cancelled = run(
+      state,
+      { id: 'cancel', type: 'CancelUpgrade', payload: { buildingId: WELL_ID } },
+      1_000,
+    );
+    expect(cancelled.ok).toBe(true);
+    if (!cancelled.ok) return;
+    const event = cancelled.events.find((entry) => entry.type === 'UpgradeCancelled');
+    expect(event).toMatchObject({ refund: preview.refund });
+    // The configured fraction for unstarted work is a real number, so this is
+    // not the "none" case the dialog shows for begun work.
+    expect(Object.keys(preview.refund).length).toBeGreaterThan(0);
+    expect(cancelled.state.resources.essence).toBeGreaterThan(state.resources.essence!);
+  });
+
   it('flags a level-0 construction as removal, because it is not a building yet', () => {
     const placed = run(
       starterAt(0),
