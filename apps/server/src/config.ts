@@ -16,8 +16,16 @@ export interface ServerConfig {
   buildId: string;
 }
 
-function readNumber(name: string, fallback: number): number {
-  const raw = process.env[name];
+/**
+ * Reads one numeric variable from the environment it is given.
+ *
+ * `env` is passed in rather than read from `process.env` here: `loadConfig`
+ * accepts an injected environment so callers and tests can describe a
+ * configuration without touching the real process. Reading the global from this
+ * helper would quietly ignore that object for numeric fields only.
+ */
+function readNumber(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
+  const raw = env[name];
   if (raw === undefined || raw === '') return fallback;
   const parsed = Number(raw);
   if (!Number.isFinite(parsed)) {
@@ -29,7 +37,7 @@ function readNumber(name: string, fallback: number): number {
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   return {
     host: env.HOST ?? '0.0.0.0',
-    port: readNumber('PORT', 8080),
+    port: readNumber(env, 'PORT', 8080),
     nodeEnv: (env.NODE_ENV as ServerConfig['nodeEnv']) ?? 'development',
     logLevel: (env.LOG_LEVEL as ServerConfig['logLevel']) ?? 'info',
     corsOrigins: (env.CORS_ORIGINS ?? '*')
