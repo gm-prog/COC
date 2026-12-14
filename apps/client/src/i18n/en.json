@@ -133,6 +133,7 @@
   "upgrade.speedUpOneGem": "Speed Up · 1 gem",
   "upgrade.speedUpNamed": "Speed up the upgrade of {building} for {gems} gems",
   "upgrade.speedUpUnaffordable": "This Speed Up needs {gems} gems; you have {have}.",
+  "upgrade.speedUpUnaffordableOneGem": "This Speed Up needs 1 gem; you have {have}.",
   "upgrade.speedUpHint": "Spent {gems} gems to finish the upgrade of {building}.",
   "upgrade.speedUpHintOneGem": "Spent 1 gem to finish the upgrade of {building}.",
   "upgrade.speedUpRejected": "Speed Up failed: {reason}",

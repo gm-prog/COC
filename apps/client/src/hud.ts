@@ -885,9 +885,16 @@ export class Hud {
 
     if (note) {
       note.hidden = speedUp.affordable;
+      // Same plural rule as the button above it: "1 gems" in a sentence that
+      // exists to be precise is exactly the kind of copy players distrust.
       note.textContent = speedUp.affordable
         ? ''
-        : t('upgrade.speedUpUnaffordable', { gems: speedUp.costGems, have: speedUp.gems });
+        : t(
+            speedUp.costGems === 1
+              ? 'upgrade.speedUpUnaffordableOneGem'
+              : 'upgrade.speedUpUnaffordable',
+            { gems: speedUp.costGems, have: speedUp.gems },
+          );
     }
   }
 

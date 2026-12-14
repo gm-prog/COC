@@ -237,6 +237,20 @@ describe('in-flight upgrade panel', () => {
     expect(note.textContent).toContain('you have 0');
   });
 
+  it('uses singular wording for a one-gem price, in the button and the note', () => {
+    const { hud, nodes } = fakeHud();
+    hud.setShopHandlers(emptyHandlers());
+    const state = upgradingWell();
+    state.resources.gems = 0;
+
+    hud.setSelection(wellSelection(state, 0));
+
+    expect(nodes['selection-speed-up']!.textContent).toBe('Speed Up · 1 gem');
+    expect(nodes['selection-speed-up-note']!.textContent).toBe(
+      'This Speed Up needs 1 gem; you have 0.',
+    );
+  });
+
   it('reprices and re-enables the button as time passes, with no second timer', () => {
     const { hud, nodes } = fakeHud();
     hud.setShopHandlers(emptyHandlers());
