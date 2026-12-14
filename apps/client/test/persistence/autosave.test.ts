@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { GAME_CONFIG } from '@coc/game-data';
 import { createNewPlayerState, type PlayerState } from '@coc/sim-core';
 import { VillageAutosave, type SaveStatus } from '../../src/persistence/autosave';
@@ -68,6 +68,59 @@ function autosaveFor(storage: VillageStorage, debounceMs = 5_000) {
 }
 
 describe('village autosave', () => {
+  it('commits the next scheduled save after flushing an empty queue', async () => {
+    vi.useFakeTimers();
+    const storage = new RecordingStorage();
+    const { autosave, statuses } = autosaveFor(storage, 100);
+    try {
+      await autosave.flush();
+      expect(storage.attempts).toHaveLength(0);
+
+      autosave.schedule(stateWithGold(750));
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(storage.writes.map((save) => save.state.resources.gold)).toEqual([750]);
+      expect(autosave.hasPendingWrite).toBe(false);
+      expect(statuses).toEqual(['saving', 'saved']);
+    } finally {
+      autosave.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('commits new work after a redundant debounce fires on a drained queue', async () => {
+    vi.useFakeTimers();
+    const storage = new RecordingStorage([50]);
+    const { autosave, statuses } = autosaveFor(storage, 100);
+    try {
+      autosave.schedule(stateWithGold(900));
+      const writing = autosave.flush();
+      expect(storage.attempts).toHaveLength(1);
+      autosave.schedule(stateWithGold(800));
+
+      // The loop commits both snapshots before the second snapshot's timer fires.
+      await vi.advanceTimersByTimeAsync(50);
+      await writing;
+      expect(storage.writes.map((save) => save.state.resources.gold)).toEqual([900, 800]);
+      expect(statuses).toEqual(['saving', 'saved']);
+
+      // Let the now-redundant debounce fire without any pending snapshot.
+      await vi.advanceTimersByTimeAsync(50);
+      expect(storage.attempts).toHaveLength(2);
+
+      autosave.schedule(stateWithGold(700));
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(storage.writes.map((save) => save.state.resources.gold)).toEqual([900, 800, 700]);
+      expect(storage.attempts.map(({ expectedRevision }) => expectedRevision)).toEqual([0, 1, 2]);
+      expect(autosave.hasPendingWrite).toBe(false);
+      expect(statuses).toEqual(['saving', 'saved', 'saving', 'saved']);
+    } finally {
+      autosave.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('coalesces a burst of changes into a single write of the newest state', async () => {
     const storage = new RecordingStorage();
     const { autosave } = autosaveFor(storage);

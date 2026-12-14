@@ -330,3 +330,70 @@ test('a village survives a page reload', async ({ page }) => {
 
   browserErrors.expectNone('the reload persistence journey');
 });
+
+test('construction commits after visibilitychange flushes an idle autosave', async ({ page }) => {
+  const browserErrors = collectBrowserErrors(page);
+  await page.clock.install({ time: START_TIME });
+  await page.goto('/');
+  await expect(page.locator('#game canvas')).toBeVisible();
+  await freezeClock(page);
+  await page.clock.runFor(SAVE_DEBOUNCE_MS);
+  const save = page.getByTestId('save-status');
+  await expect(save).toHaveAttribute('data-save-state', 'saved');
+
+  // Headless tab focus is not a reliable visibility switch. Model the hidden
+  // event in the real document without touching game state or IndexedDB.
+  await page.evaluate(() => {
+    const original = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    try {
+      document.dispatchEvent(new Event('visibilitychange'));
+    } finally {
+      if (original) Object.defineProperty(document, 'visibilityState', original);
+      else Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  await page.getByRole('button', { name: 'Build', exact: true }).click();
+  await page.getByRole('button', { name: 'Choose Gold Mine' }).click();
+  await tapCanvas(page, tileCenterToPage(await canvasBox(page), PLACEMENT_TILE));
+  await expect(page.locator('#builders-count')).toHaveText('1 / 2 available');
+  await expect(save).toHaveAttribute('data-save-state', 'saving');
+  await page.clock.runFor(SAVE_DEBOUNCE_MS);
+  await expect(save).toHaveAttribute('data-save-state', 'saved');
+  await expect(save).toHaveText('Saved');
+
+  // Read committed data without reloading: offline catch-up cannot make an
+  // older record look current. The only writes were through gameplay/autosave.
+  const record = await page.evaluate(async () => {
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = indexedDB.open('emberhold');
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    try {
+      return await new Promise<{
+        revision: number;
+        state: {
+          buildings: { id: number; x: number; y: number; type: string; level: number }[];
+          builders: { busy: { buildingId: number; toLevel: number }[] };
+        };
+      }>((resolve, reject) => {
+        const tx = database.transaction('village', 'readonly');
+        const request = tx.objectStore('village').get('current');
+        tx.oncomplete = () => resolve(request.result);
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+    } finally {
+      database.close();
+    }
+  });
+  const building = record.state.buildings.find(
+    ({ x, y }) => x === PLACEMENT_TILE.x && y === PLACEMENT_TILE.y,
+  );
+  expect(record.revision).toBe(2); // starter, then construction
+  expect(building).toMatchObject({ type: 'gold_mine', level: 0 });
+  expect(record.state.builders.busy).toMatchObject([{ buildingId: building?.id, toLevel: 1 }]);
+  browserErrors.expectNone('construction after the idle visibility flush');
+});
