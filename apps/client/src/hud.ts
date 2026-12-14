@@ -978,6 +978,11 @@ export class Hud {
     this.cancelDismissButton?.focus();
   }
 
+  /** True while the Cancel Upgrade confirmation is on screen. */
+  isConfirmDialogOpen(): boolean {
+    return this.cancelUpgradeDialog?.open === true;
+  }
+
   closeCancelUpgradeDialog(): void {
     if (this.cancelUpgradeDialog?.open) this.cancelUpgradeDialog.close();
     this.pendingCancelId = null;

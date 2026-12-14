@@ -435,6 +435,26 @@ describe('cancel confirmation', () => {
     expect(nodes['cancel-upgrade-dialog']!.open).toBe(false);
   });
 
+  it('reports whether a confirmation is open, so the scene can yield Escape', () => {
+    const { hud, nodes, closeDialogFromBrowser } = fakeHud();
+    hud.setShopHandlers(emptyHandlers());
+    expect(hud.isConfirmDialogOpen()).toBe(false);
+
+    hud.openCancelUpgradeDialog(3, 'Essence Well', {
+      kind: 'available',
+      currentLevel: 1,
+      targetLevel: 2,
+      refund: {},
+      removesBuilding: false,
+    });
+    expect(hud.isConfirmDialogOpen()).toBe(true);
+
+    // Escape closes it through the browser, not through the HUD's own code.
+    closeDialogFromBrowser();
+    expect(hud.isConfirmDialogOpen()).toBe(false);
+    expect(nodes['cancel-upgrade-dialog']!.open).toBe(false);
+  });
+
   it('closes an open confirmation when the upgrade finishes underneath it', () => {
     const { hud, nodes } = fakeHud();
     hud.setShopHandlers(emptyHandlers());

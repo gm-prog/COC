@@ -707,6 +707,11 @@ export class BootScene extends Phaser.Scene {
         this.recenter();
         break;
       case 'Escape':
+        // An open confirmation owns Escape. The browser closes the top-layer
+        // dialog and fires `close`; the scene must not also leave a mode or shut
+        // the shop, and it must not `preventDefault`, which would stop the
+        // dialog from ever seeing the key.
+        if (this.hud.isConfirmDialogOpen()) break;
         if (this.interaction.kind !== 'idle') this.cancelMode();
         else this.hud.setShopOpen(false);
         break;
@@ -725,11 +730,14 @@ export class BootScene extends Phaser.Scene {
       default:
         break;
     }
+    // `Escape` is only swallowed when no confirmation is open: a modal dialog
+    // must receive the key so dismissing it stays the browser's own behaviour.
     if (
-      event.key.startsWith('Arrow') ||
-      event.key === '+' ||
-      event.key === '-' ||
-      event.key === 'Escape'
+      (event.key.startsWith('Arrow') ||
+        event.key === '+' ||
+        event.key === '-' ||
+        event.key === 'Escape') &&
+      !(event.key === 'Escape' && this.hud.isConfirmDialogOpen())
     ) {
       event.preventDefault();
     }
