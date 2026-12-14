@@ -428,11 +428,16 @@ test('5. dismissing the confirmation by button, Escape or backdrop leaves the up
   await expect(page.locator('#resource-gold-value')).toHaveText('770 / 1000');
   await expect(page.locator('#builders-count')).toHaveText('1 / 2 available');
 
-  // 2. Escape is the same safe exit.
+  // 2. Escape is the same safe exit, and it retires the confirm's target too.
   await page.getByTestId('selection-cancel-upgrade').click();
   await expect(dialog).toBeVisible();
+  await expect(page.getByTestId('cancel-upgrade-confirm')).toHaveAttribute('data-building-id', '2');
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
+  await expect(page.getByTestId('cancel-upgrade-confirm')).not.toHaveAttribute(
+    'data-building-id',
+    /./,
+  );
   await expect(page.locator('#selection-upgrade-title')).toContainText('Upgrading to level');
 
   // 3. Neither dismissal wrote anything.
@@ -674,6 +679,8 @@ test('7. a backdrop press dismisses the confirmation without changing anything',
   await page.locator('#cancel-upgrade-consequence').click();
   await expect(dialog).toBeVisible();
 
+  await expect(page.getByTestId('cancel-upgrade-confirm')).toHaveAttribute('data-building-id', '2');
+
   // 2. Pressing the backdrop — a point outside the panel's box — dismisses it.
   const box = await dialog.boundingBox();
   if (!box) throw new Error('the dialog has no box');
@@ -682,9 +689,19 @@ test('7. a backdrop press dismisses the confirmation without changing anything',
   await page.mouse.click(backdropPoint.x, backdropPoint.y);
   await expect(dialog).toBeHidden();
 
-  // 3. Dismissal dispatched nothing and wrote nothing, and the id is retired so
-  //    a later confirm — if one could be pressed — could not name the building.
-  await expect(cancelButton).not.toHaveAttribute('data-building-id', /./);
+  // 3. Dismissal dispatched nothing and wrote nothing. The *dialog's* confirm is
+  //    the button that carries the command's target, and that id is retired on
+  //    close — so a stale confirm cannot name a building. The panel's own Cancel
+  //    button keeps its live id on purpose: dismissing one dialog must not stop
+  //    the player from opening another.
+  const confirm = page.getByTestId('cancel-upgrade-confirm');
+  await expect(confirm).not.toHaveAttribute('data-building-id', /./);
+  await expect(cancelButton).toHaveAttribute('data-building-id', '2');
+
+  // Pressing the retired confirm directly dispatches nothing at all.
+  await confirm.evaluate((node) => (node as HTMLButtonElement).click());
+  await settle(page);
+  await expect(page.getByTestId('save-status')).toHaveAttribute('data-save-state', 'saved');
   await expect(page.locator('#selection-upgrade-title')).toContainText('Upgrading to level');
   await expect(page.locator('#resource-gold-value')).toHaveText('770 / 1000');
   await expect(page.locator('#builders-count')).toHaveText('1 / 2 available');
